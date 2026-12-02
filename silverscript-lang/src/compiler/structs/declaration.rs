@@ -12,22 +12,20 @@ pub(super) fn lower_variable_definition<'i>(
     let structs = lowerer.structs;
     scope.declare(name.clone(), type_ref.clone());
 
-    if is_struct_like(type_ref, structs)
+    if is_struct(type_ref, structs)
         && let Some(Expr { kind: ExprKind::Call { name: builtin_name, args, .. }, .. }) = expr
         && matches!(builtin_name.as_str(), "readInputState" | "readInputStateWithTemplate")
         && let Some(struct_name) = struct_name(type_ref, structs)
-        && let Some(item) = structs.get(struct_name)
-        && item.fields.iter().all(|field| !is_struct_like(&field.type_ref, structs))
     {
+        let leaves = flatten_type_leaves(type_ref, structs)?;
         return Ok(vec![Statement::StateFunctionCallAssign {
             target_struct: struct_name.to_string(),
-            bindings: item
-                .fields
-                .iter()
-                .map(|field| StructBindingAst {
-                    field_name: field.name.clone(),
-                    type_ref: field.type_ref.clone(),
-                    name: flattened_struct_name(name, std::slice::from_ref(&field.name)),
+            bindings: leaves
+                .into_iter()
+                .map(|leaf| StructBindingAst {
+                    field_name: flattened_state_field_name(&leaf.path),
+                    type_ref: leaf.type_ref,
+                    name: flattened_struct_name(name, &leaf.path),
                     span: *span,
                     field_span: *name_span,
                     type_span: *type_span,

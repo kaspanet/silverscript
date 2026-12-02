@@ -31,7 +31,7 @@ use expr_lowering::{
 };
 use layout::flatten_struct_fields;
 pub use layout::flattened_struct_name;
-pub(crate) use layout::{flatten_type_leaves, flattened_struct_field_specs_for_type};
+pub(crate) use layout::{flatten_type_leaves, flattened_state_field_name, flattened_struct_field_specs_for_type};
 use scalar_expr::lower_scalar_expr;
 pub(crate) use scalar_expr::resolve_struct_access;
 use schema::is_struct_like;

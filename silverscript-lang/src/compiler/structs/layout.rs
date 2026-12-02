@@ -16,6 +16,14 @@ pub fn flattened_struct_name(base: &str, path: &[String]) -> String {
     out
 }
 
+pub(crate) fn flattened_state_field_name(path: &[String]) -> String {
+    match path {
+        [single] => single.clone(),
+        [head, tail @ ..] => flattened_struct_name(head, tail),
+        [] => unreachable!("struct leaf path cannot be empty"),
+    }
+}
+
 fn push_length_prefixed_name_part(out: &mut String, part: &str) {
     out.push_str(&part.len().to_string());
     out.push('_');
