@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fmt;
 
 use chrono::NaiveDateTime;
@@ -81,8 +82,39 @@ impl<'i> fmt::Display for ContractAst<'i> {
     }
 }
 
+/// Location in a [`ContractAst`] where a leading line comment can be attached.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum CommentAnchor {
+    Contract,
+    Struct(usize),
+    Fields,
+    Field(usize),
+    Constant(usize),
+    Function(usize),
+    Statement { function: usize, path: Vec<StatementStep> },
+}
+
+/// Step down a function body into nested statements for [`CommentAnchor::Statement`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum StatementStep {
+    Body(usize),
+    Then,
+    Else,
+}
+
+/// Out-of-band line comment attached to a [`ContractAst`] node for formatting.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AstComment {
+    pub anchor: CommentAnchor,
+    pub text: String,
+}
+
 pub fn format_contract_ast(contract: &ContractAst<'_>) -> String {
-    let mut formatter = SourceFormatter::default();
+    format_contract_ast_with_comments(contract, &[])
+}
+
+pub fn format_contract_ast_with_comments(contract: &ContractAst<'_>, comments: &[AstComment]) -> String {
+    let mut formatter = SourceFormatter::new(comments);
     formatter.write_contract(contract);
     formatter.finish()
 }
@@ -909,24 +941,61 @@ pub enum UnarySuffixKind {
 
 #[derive(Clone, Copy)]
 enum ContractItemRef<'a, 'i> {
-    Struct(&'a StructAst<'i>),
-    Field(&'a ContractFieldAst<'i>),
-    Constant(&'a ConstantAst<'i>),
-    Function(&'a FunctionAst<'i>),
+    Struct(usize, &'a StructAst<'i>),
+    Field(usize, &'a ContractFieldAst<'i>),
+    Constant(usize, &'a ConstantAst<'i>),
+    Function(usize, &'a FunctionAst<'i>),
 }
 
 const INDENT_WIDTH: usize = 4;
 const MAX_LINE_WIDTH: usize = 100;
 
-#[derive(Default)]
-struct SourceFormatter {
+struct SourceFormatter<'a> {
     out: String,
     indent: usize,
+    comments: HashMap<CommentAnchor, Vec<&'a str>>,
+    emitted_fields_comment: bool,
 }
 
-impl SourceFormatter {
+impl<'a> SourceFormatter<'a> {
+    fn new(comments: &'a [AstComment]) -> Self {
+        let mut by_anchor: HashMap<CommentAnchor, Vec<&'a str>> = HashMap::new();
+        for comment in comments {
+            by_anchor.entry(comment.anchor.clone()).or_default().push(comment.text.as_str());
+        }
+        Self { out: String::new(), indent: 0, comments: by_anchor, emitted_fields_comment: false }
+    }
+
     fn finish(self) -> String {
         self.out
+    }
+
+    fn write_comments(&mut self, anchor: &CommentAnchor) {
+        let Some(entries) = self.comments.get(anchor) else {
+            return;
+        };
+        for text in entries.clone() {
+            for line in text.split('\n') {
+                let line = line.strip_suffix('\r').unwrap_or(line);
+                if line.is_empty() {
+                    self.line("//");
+                } else {
+                    self.line(&format!("// {line}"));
+                }
+            }
+        }
+    }
+
+    fn has_item_comments(&self, item: ContractItemRef<'_, '_>) -> bool {
+        match item {
+            ContractItemRef::Struct(index, _) => self.comments.contains_key(&CommentAnchor::Struct(index)),
+            ContractItemRef::Field(index, _) => {
+                (!self.emitted_fields_comment && self.comments.contains_key(&CommentAnchor::Fields))
+                    || self.comments.contains_key(&CommentAnchor::Field(index))
+            }
+            ContractItemRef::Constant(index, _) => self.comments.contains_key(&CommentAnchor::Constant(index)),
+            ContractItemRef::Function(index, _) => self.comments.contains_key(&CommentAnchor::Function(index)),
+        }
     }
 
     fn write_contract(&mut self, contract: &ContractAst<'_>) {
@@ -935,6 +1004,7 @@ impl SourceFormatter {
             self.out.push('\n');
         }
 
+        self.write_comments(&CommentAnchor::Contract);
         self.write_header_with_params(&format!("contract {}", contract.name), &contract.params, " {");
         self.indent += 1;
 
@@ -942,7 +1012,7 @@ impl SourceFormatter {
         let mut previous: Option<ContractItemRef<'_, '_>> = None;
         for item in items {
             if let Some(prev) = previous
-                && needs_blank_line_between_items(prev, item)
+                && (needs_blank_line_between_items(prev, item) || self.has_item_comments(item))
             {
                 self.out.push('\n');
             }
@@ -956,18 +1026,30 @@ impl SourceFormatter {
 
     fn write_contract_item(&mut self, item: ContractItemRef<'_, '_>) {
         match item {
-            ContractItemRef::Struct(item) => self.write_struct(item),
-            ContractItemRef::Field(field) => {
+            ContractItemRef::Struct(index, item) => {
+                self.write_comments(&CommentAnchor::Struct(index));
+                self.write_struct(item);
+            }
+            ContractItemRef::Field(index, field) => {
+                if !self.emitted_fields_comment {
+                    self.emitted_fields_comment = true;
+                    self.write_comments(&CommentAnchor::Fields);
+                }
+                self.write_comments(&CommentAnchor::Field(index));
                 let prefix = format!("{} {} = ", field.type_ref.type_name(), field.name);
                 let value = format_expr_indented(&field.expr, 0, false, self.indent, self.col_after(&prefix));
                 self.line(&format!("{prefix}{value};"));
             }
-            ContractItemRef::Constant(constant) => {
+            ContractItemRef::Constant(index, constant) => {
+                self.write_comments(&CommentAnchor::Constant(index));
                 let prefix = format!("{} constant {} = ", constant.type_ref.type_name(), constant.name);
                 let value = format_expr_indented(&constant.expr, 0, false, self.indent, self.col_after(&prefix));
                 self.line(&format!("{prefix}{value};"));
             }
-            ContractItemRef::Function(function) => self.write_function(function),
+            ContractItemRef::Function(index, function) => {
+                self.write_comments(&CommentAnchor::Function(index));
+                self.write_function(index, function);
+            }
         }
     }
 
@@ -981,7 +1063,7 @@ impl SourceFormatter {
         self.line("}");
     }
 
-    fn write_function(&mut self, function: &FunctionAst<'_>) {
+    fn write_function(&mut self, function_index: usize, function: &FunctionAst<'_>) {
         for attribute in &function.attributes {
             self.line(&format_function_attribute(attribute, self.indent));
         }
@@ -1002,11 +1084,19 @@ impl SourceFormatter {
 
         self.write_header_with_params(&head, &function.params, &suffix);
         self.indent += 1;
-        for statement in &function.body {
-            self.write_statement(statement);
-        }
+        let mut path = Vec::new();
+        self.write_statements(function_index, &mut path, &function.body);
         self.indent = self.indent.saturating_sub(1);
         self.line("}");
+    }
+
+    fn write_statements(&mut self, function_index: usize, path: &mut Vec<StatementStep>, statements: &[Statement<'_>]) {
+        for (index, statement) in statements.iter().enumerate() {
+            path.push(StatementStep::Body(index));
+            self.write_comments(&CommentAnchor::Statement { function: function_index, path: path.clone() });
+            self.write_statement(function_index, path, statement);
+            path.pop();
+        }
     }
 
     fn write_header_with_params(&mut self, head: &str, params: &[ParamAst<'_>], suffix: &str) {
@@ -1025,7 +1115,7 @@ impl SourceFormatter {
         self.line(&format!("{head}(\n{formatted_params}\n{base_indent}){suffix}"));
     }
 
-    fn write_statement(&mut self, statement: &Statement<'_>) {
+    fn write_statement(&mut self, function_index: usize, path: &mut Vec<StatementStep>, statement: &Statement<'_>) {
         match statement {
             Statement::VariableDefinition { type_ref, modifiers, name, expr, .. } => {
                 let modifiers = if modifiers.is_empty() { String::new() } else { format!(" {}", modifiers.join(" ")) };
@@ -1102,9 +1192,7 @@ impl SourceFormatter {
             Statement::Block { body, .. } => {
                 self.line("{");
                 self.indent += 1;
-                for statement in body {
-                    self.write_statement(statement);
-                }
+                self.write_statements(function_index, path, body);
                 self.indent = self.indent.saturating_sub(1);
                 self.line("}");
             }
@@ -1120,17 +1208,17 @@ impl SourceFormatter {
                     self.line(&format!("if (\n{child_pad}{cond}\n{base_pad}) {{"));
                 }
                 self.indent += 1;
-                for statement in then_branch {
-                    self.write_statement(statement);
-                }
+                path.push(StatementStep::Then);
+                self.write_statements(function_index, path, then_branch);
+                path.pop();
                 self.indent = self.indent.saturating_sub(1);
 
                 if let Some(else_branch) = else_branch {
                     self.indented_raw("} else {\n");
                     self.indent += 1;
-                    for statement in else_branch {
-                        self.write_statement(statement);
-                    }
+                    path.push(StatementStep::Else);
+                    self.write_statements(function_index, path, else_branch);
+                    path.pop();
                     self.indent = self.indent.saturating_sub(1);
                     self.line("}");
                 } else {
@@ -1153,9 +1241,7 @@ impl SourceFormatter {
                     self.line(&format!("for (\n{child_pad}{ident},\n{child_pad}{start},\n{child_pad}{end},\n{child_pad}{max_iterations}\n{base_pad}) {{"));
                 }
                 self.indent += 1;
-                for statement in body {
-                    self.write_statement(statement);
-                }
+                self.write_statements(function_index, path, body);
                 self.indent = self.indent.saturating_sub(1);
                 self.line("}");
             }
@@ -1227,7 +1313,8 @@ fn last_line_col(indent: usize, text: &str) -> usize {
 fn needs_blank_line_between_items(prev: ContractItemRef<'_, '_>, next: ContractItemRef<'_, '_>) -> bool {
     !matches!(
         (prev, next),
-        (ContractItemRef::Field(_), ContractItemRef::Field(_)) | (ContractItemRef::Constant(_), ContractItemRef::Constant(_))
+        (ContractItemRef::Field(_, _), ContractItemRef::Field(_, _))
+            | (ContractItemRef::Constant(_, _), ContractItemRef::Constant(_, _))
     )
 }
 
@@ -1241,17 +1328,17 @@ fn ordered_contract_items<'a, 'i>(contract: &'a ContractAst<'i>) -> Vec<Contract
 
     let mut items =
         Vec::with_capacity(contract.structs.len() + contract.fields.len() + contract.constants.len() + contract.functions.len());
-    for item in &contract.structs {
-        items.push((item.span.start(), ContractItemRef::Struct(item)));
+    for (index, item) in contract.structs.iter().enumerate() {
+        items.push((item.span.start(), ContractItemRef::Struct(index, item)));
     }
-    for field in &contract.fields {
-        items.push((field.span.start(), ContractItemRef::Field(field)));
+    for (index, field) in contract.fields.iter().enumerate() {
+        items.push((field.span.start(), ContractItemRef::Field(index, field)));
     }
-    for constant in &contract.constants {
-        items.push((constant.span.start(), ContractItemRef::Constant(constant)));
+    for (index, constant) in contract.constants.iter().enumerate() {
+        items.push((constant.span.start(), ContractItemRef::Constant(index, constant)));
     }
-    for function in &contract.functions {
-        items.push((function.span.start(), ContractItemRef::Function(function)));
+    for (index, function) in contract.functions.iter().enumerate() {
+        items.push((function.span.start(), ContractItemRef::Function(index, function)));
     }
 
     if all_spanned {

@@ -1,4 +1,7 @@
-use silverscript_lang::ast::{Expr, ExprKind, Span, format_contract_ast, parse_contract_ast, parse_expression_ast};
+use silverscript_lang::ast::{
+    AstComment, CommentAnchor, Expr, ExprKind, Span, StatementStep, format_contract_ast, format_contract_ast_with_comments,
+    parse_contract_ast, parse_expression_ast,
+};
 use silverscript_lang::compiler::{CompileOptions, compile_contract, compile_contract_ast, sil_abi_artifact_from_compiled};
 
 fn assert_compiled_formatted_contract_preserves_ast(source: &str, options: CompileOptions) {
@@ -442,4 +445,104 @@ fn formats_long_params_calls_struct_literals_and_expressions_multiline() {
     assert!(formatted.contains("        if (\n            ok\n"));
     assert!(formatted.contains("        require(\n"));
     assert!(formatted.lines().all(|line| line.len() <= 105), "long lines should be wrapped cleanly:\n{formatted}");
+}
+
+#[test]
+fn formats_contract_ast_with_out_of_band_line_comments() {
+    let source = r#"pragma silverscript ^0.1.0;
+
+contract Commented(int init_a, int init_b) {
+    struct Meta {
+        int id;
+    }
+
+    int constant LIMIT = 3;
+
+    int a = init_a;
+    int b = init_b;
+
+    entry main(int x) {
+        if (x > 0) {
+            require(a + x > 0);
+        } else {
+            for (i, 0, LIMIT, LIMIT) {
+                require(b + i >= 0);
+            }
+        }
+    }
+}
+"#;
+
+    let ast = parse_contract_ast(source).expect("parse succeeds");
+    let comments = vec![
+        AstComment { anchor: CommentAnchor::Contract, text: "Generated header.\nDo not edit by hand.".to_string() },
+        AstComment { anchor: CommentAnchor::Struct(0), text: ":: state layouts".to_string() },
+        AstComment { anchor: CommentAnchor::Constant(0), text: ":: constants".to_string() },
+        AstComment { anchor: CommentAnchor::Fields, text: ":: fields".to_string() },
+        AstComment { anchor: CommentAnchor::Field(1), text: ":: secondary field".to_string() },
+        AstComment { anchor: CommentAnchor::Function(0), text: ":: entrypoints".to_string() },
+        AstComment { anchor: CommentAnchor::Function(0), text: ":: main entry".to_string() },
+        AstComment {
+            anchor: CommentAnchor::Statement { function: 0, path: vec![StatementStep::Body(0)] },
+            text: ":: branch check".to_string(),
+        },
+        AstComment {
+            anchor: CommentAnchor::Statement {
+                function: 0,
+                path: vec![StatementStep::Body(0), StatementStep::Then, StatementStep::Body(0)],
+            },
+            text: ":: positive branch".to_string(),
+        },
+        AstComment {
+            anchor: CommentAnchor::Statement {
+                function: 0,
+                path: vec![StatementStep::Body(0), StatementStep::Else, StatementStep::Body(0), StatementStep::Body(0)],
+            },
+            text: ":: loop body".to_string(),
+        },
+    ];
+
+    let formatted = format_contract_ast_with_comments(&ast, &comments);
+    let expected = r#"pragma silverscript ^0.1.0;
+
+// Generated header.
+// Do not edit by hand.
+contract Commented(int init_a, int init_b) {
+    // :: state layouts
+    struct Meta {
+        int id;
+    }
+
+    // :: constants
+    int constant LIMIT = 3;
+
+    // :: fields
+    int a = init_a;
+
+    // :: secondary field
+    int b = init_b;
+
+    // :: entrypoints
+    // :: main entry
+    entry main(int x) {
+        // :: branch check
+        if (x > 0) {
+            // :: positive branch
+            require(a + x > 0);
+        } else {
+            for (i, 0, LIMIT, LIMIT) {
+                // :: loop body
+                require(b + i >= 0);
+            }
+        }
+    }
+}
+"#;
+    assert_eq!(formatted, expected);
+
+    let reparsed = parse_contract_ast(&formatted).expect("commented contract reparses");
+    let ctor_args = [1.into(), 2.into()];
+    let direct = compile_contract_ast(&ast, &ctor_args, CompileOptions::default()).expect("original AST compiles");
+    let round_tripped = compile_contract_ast(&reparsed, &ctor_args, CompileOptions::default()).expect("commented AST compiles");
+    assert_eq!(round_tripped.bytecode, direct.bytecode);
 }
