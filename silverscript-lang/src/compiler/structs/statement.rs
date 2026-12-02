@@ -69,14 +69,16 @@ pub(super) fn lower_statements<'i>(
                 });
             }
             Statement::StateFunctionCallAssign { target_struct, bindings, name, args, span, target_struct_span, name_span } => {
+                let lowered_args = args.iter().map(|arg| lower_scalar_expr(arg, scope, lowerer)).collect::<Result<Vec<_>, _>>()?;
+                let lowered_bindings = flatten_state_bindings(bindings, lowerer.structs)?;
                 for binding in bindings {
                     scope.declare(binding.name.clone(), binding.type_ref.clone());
                 }
                 lowered.push(Statement::StateFunctionCallAssign {
                     target_struct: target_struct.clone(),
-                    bindings: bindings.clone(),
+                    bindings: lowered_bindings,
                     name: name.clone(),
-                    args: args.iter().map(|arg| lower_scalar_expr(arg, scope, lowerer)).collect::<Result<Vec<_>, _>>()?,
+                    args: lowered_args,
                     span: *span,
                     target_struct_span: *target_struct_span,
                     name_span: *name_span,
@@ -156,6 +158,34 @@ pub(super) fn lower_statements<'i>(
                 args: args.iter().map(|arg| lower_scalar_expr(arg, scope, lowerer)).collect::<Result<Vec<_>, _>>()?,
                 span: *span,
             }),
+        }
+    }
+    Ok(lowered)
+}
+
+fn flatten_state_bindings<'i>(
+    bindings: &[StructBindingAst<'i>],
+    structs: &StructRegistry,
+) -> Result<Vec<StructBindingAst<'i>>, CompilerError> {
+    let mut lowered = Vec::new();
+    for binding in bindings {
+        if is_struct(&binding.type_ref, structs) {
+            for leaf in flatten_type_leaves(&binding.type_ref, structs)? {
+                let mut field_path = Vec::with_capacity(leaf.path.len() + 1);
+                field_path.push(binding.field_name.clone());
+                field_path.extend(leaf.path.iter().cloned());
+                lowered.push(StructBindingAst {
+                    field_name: flattened_state_field_name(&field_path),
+                    type_ref: leaf.type_ref,
+                    name: flattened_struct_name(&binding.name, &leaf.path),
+                    span: binding.span,
+                    field_span: binding.field_span,
+                    type_span: binding.type_span,
+                    name_span: binding.name_span,
+                });
+            }
+        } else {
+            lowered.push(binding.clone());
         }
     }
     Ok(lowered)

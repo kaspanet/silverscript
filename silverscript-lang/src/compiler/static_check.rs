@@ -1102,7 +1102,7 @@ fn validate_state_function_call_assign<'i>(
         return Err(CompilerError::Unsupported("readInputState requires contract fields".to_string()));
     }
     let expected = TypeRef { base: TypeBase::Custom(target_struct.to_string()), array_dims: Vec::new() };
-    validate_struct_destructure_bindings(bindings, &expected, Some(name), structs, constants)
+    validate_struct_destructure_bindings(bindings, &expected, None, structs, constants)
 }
 
 fn initial_function_types<'i>(contract: &ContractAst<'i>, function: &FunctionAst<'i>) -> Result<TypeMap, CompilerError> {
