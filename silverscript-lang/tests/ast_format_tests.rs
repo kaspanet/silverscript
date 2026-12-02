@@ -343,3 +343,103 @@ fn synthetic_items_preserve_ast_vector_order_after_formatting() {
         sil_abi_artifact_from_compiled(&round_tripped, &[]).expect("formatted and reparsed mixed-source AST artifact builds");
     assert_eq!(direct_artifact, round_tripped_artifact);
 }
+
+#[test]
+fn formats_consecutive_contract_fields_and_constants_without_blank_lines() {
+    let source = r#"contract Compact(int a, int b) {
+    struct Meta {
+        int id;
+    }
+
+    int constant FIRST = 1;
+
+    int constant SECOND = 2;
+
+    int x = a;
+
+    int y = b;
+
+    entry main() {
+        require(x + y == FIRST + SECOND);
+    }
+}
+"#;
+
+    let ast = parse_contract_ast(source).expect("parse succeeds");
+    let formatted = format_contract_ast(&ast);
+    let expected = r#"contract Compact(int a, int b) {
+    struct Meta {
+        int id;
+    }
+
+    int constant FIRST = 1;
+    int constant SECOND = 2;
+
+    int x = a;
+    int y = b;
+
+    entry main() {
+        require(x + y == FIRST + SECOND);
+    }
+}
+"#;
+    assert_eq!(formatted, expected);
+    assert_eq!(format_contract_ast(&parse_contract_ast(&formatted).expect("reparses")), formatted);
+}
+
+#[test]
+fn formats_long_params_calls_struct_literals_and_expressions_multiline() {
+    let source = r#"contract LongFormatting(byte[32] init_world_id, int init_x, int init_y, byte[32] init_occupant_agent_covid, byte[32] init_occupant_agent_type) {
+    struct AgentCapsule {
+        byte[32] world_id;
+        byte[32] agent_id;
+        int x;
+        int y;
+        int energy;
+    }
+
+    byte[32] world_id = init_world_id;
+    int x = init_x;
+    int y = init_y;
+    byte[32] occupant_agent_covid = init_occupant_agent_covid;
+    byte[32] occupant_agent_type = init_occupant_agent_type;
+
+    entry advance(int gen__actor_type_prefix_len, int gen__actor_type_suffix_len, byte[32] gen__remote_agent_next_strategy) {
+        AgentCapsule remote = readInputStateWithTemplate(0, gen__actor_type_prefix_len, gen__actor_type_suffix_len, occupant_agent_type);
+        AgentCapsule next_state = AgentCapsule {world_id: remote.world_id, agent_id: remote.agent_id, x: remote.x + x, y: remote.y + y, energy: remote.energy - 1};
+        bool ok = remote.world_id == world_id && remote.x == x && remote.y == y && remote.energy > 0 && gen__actor_type_prefix_len >= 0;
+        int score = (remote.x - (remote.y - x)) + (gen__actor_type_prefix_len + gen__actor_type_suffix_len + remote.energy + next_state.energy);
+        int chosen = ok ? remote.energy + gen__actor_type_prefix_len + gen__actor_type_suffix_len : next_state.energy + score;
+        if (ok && chosen > 0 && remote.world_id == occupant_agent_covid && remote.agent_id == occupant_agent_type) {
+            validateOutputStateWithInputTemplate(0, next_state, 0, gen__actor_type_prefix_len, gen__actor_type_suffix_len, occupant_agent_type);
+        }
+        require(ok && chosen >= 0 && score >= 0 && gen__remote_agent_next_strategy == occupant_agent_type, "valid transition");
+    }
+}
+"#;
+
+    let ast = parse_contract_ast(source).expect("parse succeeds");
+    let formatted = format_contract_ast(&ast);
+    let reparsed = parse_contract_ast(&formatted).expect("multiline formatted contract reparses");
+
+    assert_eq!(format_contract_ast(&reparsed), formatted, "formatting must be idempotent:\n{formatted}");
+    let original_without_spans: silverscript_lang::ast::ContractAst<'static> =
+        serde_json::from_value(serde_json::to_value(&ast).expect("serialize original")).expect("deserialize original");
+    let reparsed_without_spans: silverscript_lang::ast::ContractAst<'static> =
+        serde_json::from_value(serde_json::to_value(&reparsed).expect("serialize reparsed")).expect("deserialize reparsed");
+    assert_eq!(reparsed_without_spans, original_without_spans, "multiline formatting must preserve exact AST semantics:\n{formatted}");
+    let ctor_args = [vec![1u8; 32].into(), 10.into(), 20.into(), vec![2u8; 32].into(), vec![3u8; 32].into()];
+    let direct = compile_contract_ast(&ast, &ctor_args, CompileOptions::default()).expect("original AST compiles");
+    let round_tripped =
+        compile_contract_ast(&reparsed, &ctor_args, CompileOptions::default()).expect("multiline formatted AST compiles");
+    assert_eq!(round_tripped.bytecode, direct.bytecode);
+    assert!(formatted.contains("contract LongFormatting(\n    byte[32] init_world_id,\n"));
+    assert!(formatted.contains("    entry advance(\n        int gen__actor_type_prefix_len,\n"));
+    assert!(formatted.contains("        AgentCapsule remote = readInputStateWithTemplate(\n            0,\n"));
+    assert!(formatted.contains("        AgentCapsule next_state = AgentCapsule {\n            world_id: remote.world_id,\n"));
+    assert!(formatted.contains("            && remote.x == x\n"));
+    assert!(formatted.contains("            ? remote.energy + gen__actor_type_prefix_len + gen__actor_type_suffix_len\n"));
+    assert!(formatted.contains("        if (\n            ok\n"));
+    assert!(formatted.contains("        require(\n"));
+    assert!(formatted.lines().all(|line| line.len() <= 105), "long lines should be wrapped cleanly:\n{formatted}");
+}

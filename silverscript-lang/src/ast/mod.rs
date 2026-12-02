@@ -915,6 +915,9 @@ enum ContractItemRef<'a, 'i> {
     Function(&'a FunctionAst<'i>),
 }
 
+const INDENT_WIDTH: usize = 4;
+const MAX_LINE_WIDTH: usize = 100;
+
 #[derive(Default)]
 struct SourceFormatter {
     out: String,
@@ -932,15 +935,19 @@ impl SourceFormatter {
             self.out.push('\n');
         }
 
-        self.line(&format!("contract {}({}) {{", contract.name, format_params(&contract.params)));
+        self.write_header_with_params(&format!("contract {}", contract.name), &contract.params, " {");
         self.indent += 1;
 
         let items = ordered_contract_items(contract);
-        for (index, item) in items.into_iter().enumerate() {
-            if index > 0 {
+        let mut previous: Option<ContractItemRef<'_, '_>> = None;
+        for item in items {
+            if let Some(prev) = previous
+                && needs_blank_line_between_items(prev, item)
+            {
                 self.out.push('\n');
             }
             self.write_contract_item(item);
+            previous = Some(item);
         }
 
         self.indent = self.indent.saturating_sub(1);
@@ -951,10 +958,14 @@ impl SourceFormatter {
         match item {
             ContractItemRef::Struct(item) => self.write_struct(item),
             ContractItemRef::Field(field) => {
-                self.line(&format!("{} {} = {};", field.type_ref.type_name(), field.name, format_expr(&field.expr)));
+                let prefix = format!("{} {} = ", field.type_ref.type_name(), field.name);
+                let value = format_expr_indented(&field.expr, 0, false, self.indent, self.col_after(&prefix));
+                self.line(&format!("{prefix}{value};"));
             }
             ContractItemRef::Constant(constant) => {
-                self.line(&format!("{} constant {} = {};", constant.type_ref.type_name(), constant.name, format_expr(&constant.expr)));
+                let prefix = format!("{} constant {} = ", constant.type_ref.type_name(), constant.name);
+                let value = format_expr_indented(&constant.expr, 0, false, self.indent, self.col_after(&prefix));
+                self.line(&format!("{prefix}{value};"));
             }
             ContractItemRef::Function(function) => self.write_function(function),
         }
@@ -972,32 +983,24 @@ impl SourceFormatter {
 
     fn write_function(&mut self, function: &FunctionAst<'_>) {
         for attribute in &function.attributes {
-            self.line(&format_function_attribute(attribute));
+            self.line(&format_function_attribute(attribute, self.indent));
         }
 
-        let mut signature = String::new();
-        if function.entrypoint {
-            signature.push_str("entry ");
-        } else {
-            signature.push_str("function ");
-        }
-        signature.push_str(&function.name);
-        signature.push('(');
-        signature.push_str(&format_params(&function.params));
-        signature.push(')');
+        let head = if function.entrypoint { format!("entry {}", function.name) } else { format!("function {}", function.name) };
+        let mut suffix = String::new();
         if !function.return_types.is_empty() {
             if function.returns_tuple {
-                signature.push_str(": (");
-                signature.push_str(&function.return_types.iter().map(TypeRef::type_name).collect::<Vec<_>>().join(", "));
-                signature.push(')');
+                suffix.push_str(": (");
+                suffix.push_str(&function.return_types.iter().map(TypeRef::type_name).collect::<Vec<_>>().join(", "));
+                suffix.push(')');
             } else {
-                signature.push_str(": ");
-                signature.push_str(&function.return_types[0].type_name());
+                suffix.push_str(": ");
+                suffix.push_str(&function.return_types[0].type_name());
             }
         }
-        signature.push_str(" {");
+        suffix.push_str(" {");
 
-        self.line(&signature);
+        self.write_header_with_params(&head, &function.params, &suffix);
         self.indent += 1;
         for statement in &function.body {
             self.write_statement(statement);
@@ -1006,50 +1009,95 @@ impl SourceFormatter {
         self.line("}");
     }
 
+    fn write_header_with_params(&mut self, head: &str, params: &[ParamAst<'_>], suffix: &str) {
+        let single = format!("{head}({}){suffix}", format_params(params));
+        if params.is_empty() || fits_on_line(self.indent, &single) {
+            self.line(&single);
+            return;
+        }
+        let child_indent = indent_str(self.indent + 1);
+        let base_indent = indent_str(self.indent);
+        let formatted_params = params
+            .iter()
+            .map(|param| format!("{child_indent}{} {}", param.type_ref.type_name(), param.name))
+            .collect::<Vec<_>>()
+            .join(",\n");
+        self.line(&format!("{head}(\n{formatted_params}\n{base_indent}){suffix}"));
+    }
+
     fn write_statement(&mut self, statement: &Statement<'_>) {
         match statement {
             Statement::VariableDefinition { type_ref, modifiers, name, expr, .. } => {
                 let modifiers = if modifiers.is_empty() { String::new() } else { format!(" {}", modifiers.join(" ")) };
-                let expr = expr.as_ref().map(|expr| format!(" = {}", format_expr(expr))).unwrap_or_default();
-                self.line(&format!("{}{} {}{};", type_ref.type_name(), modifiers, name, expr));
+                if let Some(expr) = expr {
+                    let prefix = format!("{}{} {} = ", type_ref.type_name(), modifiers, name);
+                    let value = format_expr_indented(expr, 0, false, self.indent, self.col_after(&prefix));
+                    self.line(&format!("{prefix}{value};"));
+                } else {
+                    self.line(&format!("{}{} {};", type_ref.type_name(), modifiers, name));
+                }
             }
             Statement::TupleAssignment { left_type_ref, left_name, right_type_ref, right_name, expr, .. } => {
-                self.line(&format!(
-                    "({} {}, {} {}) = {};",
-                    left_type_ref.type_name(),
-                    left_name,
-                    right_type_ref.type_name(),
-                    right_name,
-                    format_expr(expr)
-                ));
+                let prefix =
+                    format!("({} {}, {} {}) = ", left_type_ref.type_name(), left_name, right_type_ref.type_name(), right_name);
+                let value = format_expr_indented(expr, 0, false, self.indent, self.col_after(&prefix));
+                self.line(&format!("{prefix}{value};"));
             }
             Statement::FunctionCall { name, args, .. } => {
-                self.line(&format!("{}({});", name, format_expr_list(args)));
+                let rendered = format_call_indented(name, args, self.indent, self.col_after(""));
+                self.line(&format!("{rendered};"));
             }
             Statement::FunctionCallAssign { bindings, name, args, .. } => {
-                self.line(&format!("({}) = {}({});", format_params(bindings), name, format_expr_list(args)));
+                let lhs = format_delimited_items(
+                    "(",
+                    &bindings.iter().map(|b| format!("{} {}", b.type_ref.type_name(), b.name)).collect::<Vec<_>>(),
+                    ") = ",
+                    self.indent,
+                    self.col_after(""),
+                );
+                let rhs_col = last_line_col(self.indent, &lhs);
+                let rhs = format_call_indented(name, args, self.indent, rhs_col);
+                self.line(&format!("{lhs}{rhs};"));
             }
             Statement::StateFunctionCallAssign { target_struct, bindings, name, args, .. } => {
-                self.line(&format!(
-                    "{} {{{}}} = {}({});",
-                    target_struct,
-                    format_state_bindings(bindings),
-                    name,
-                    format_expr_list(args)
-                ));
+                let lhs = format_state_bindings_lhs(target_struct, bindings, self.indent, self.col_after(""));
+                let rhs_col = last_line_col(self.indent, &lhs);
+                let rhs = format_call_indented(name, args, self.indent, rhs_col);
+                self.line(&format!("{lhs}{rhs};"));
             }
             Statement::StructDestructure { struct_name, bindings, expr, .. } => {
-                self.line(&format!("{} {{{}}} = {};", struct_name, format_state_bindings(bindings), format_expr(expr)));
+                let lhs = format_state_bindings_lhs(struct_name, bindings, self.indent, self.col_after(""));
+                let rhs_col = last_line_col(self.indent, &lhs);
+                let rhs = format_expr_indented(expr, 0, false, self.indent, rhs_col);
+                self.line(&format!("{lhs}{rhs};"));
             }
             Statement::Assign { name, expr, .. } => {
-                self.line(&format!("{} = {};", name, format_expr(expr)));
+                let prefix = format!("{name} = ");
+                let value = format_expr_indented(expr, 0, false, self.indent, self.col_after(&prefix));
+                self.line(&format!("{prefix}{value};"));
             }
             Statement::RequireAgeDaa { expr, message, .. } => self.write_lock_requirement("this.ageDaa", expr, message),
             Statement::RequireTxDaa { expr, message, .. } => self.write_lock_requirement("tx.daa", expr, message),
             Statement::RequireTxTime { expr, message, .. } => self.write_lock_requirement("tx.time", expr, message),
             Statement::Require { expr, message, .. } => {
-                let message = message.as_ref().map(|message| format!(", {}", format_string_literal(message))).unwrap_or_default();
-                self.line(&format!("require({}{});", format_expr(expr), message));
+                let message_str = message.as_ref().map(|message| format!(", {}", format_string_literal(message))).unwrap_or_default();
+                let single = format!("require({}{});", format_expr(expr), message_str);
+                if fits_on_line(self.indent, &single) {
+                    self.line(&single);
+                } else {
+                    let child_indent = self.indent + 1;
+                    let child_pad = indent_str(child_indent);
+                    let base_pad = indent_str(self.indent);
+                    let cond = format_expr_indented(expr, 0, false, child_indent, child_indent * INDENT_WIDTH);
+                    if let Some(message) = message {
+                        self.line(&format!(
+                            "require(\n{child_pad}{cond},\n{child_pad}{}\n{base_pad});",
+                            format_string_literal(message)
+                        ));
+                    } else {
+                        self.line(&format!("require(\n{child_pad}{cond}\n{base_pad});"));
+                    }
+                }
             }
             Statement::Block { body, .. } => {
                 self.line("{");
@@ -1061,7 +1109,16 @@ impl SourceFormatter {
                 self.line("}");
             }
             Statement::If { condition, then_branch, else_branch, .. } => {
-                self.line(&format!("if ({}) {{", format_expr(condition)));
+                let single = format!("if ({}) {{", format_expr(condition));
+                if fits_on_line(self.indent, &single) {
+                    self.line(&single);
+                } else {
+                    let child_indent = self.indent + 1;
+                    let child_pad = indent_str(child_indent);
+                    let base_pad = indent_str(self.indent);
+                    let cond = format_expr_indented(condition, 0, false, child_indent, child_indent * INDENT_WIDTH);
+                    self.line(&format!("if (\n{child_pad}{cond}\n{base_pad}) {{"));
+                }
                 self.indent += 1;
                 for statement in then_branch {
                     self.write_statement(statement);
@@ -1081,13 +1138,20 @@ impl SourceFormatter {
                 }
             }
             Statement::For { ident, start, end, max_iterations, body, .. } => {
-                self.line(&format!(
-                    "for ({}, {}, {}, {}) {{",
-                    ident,
-                    format_expr(start),
-                    format_expr(end),
-                    format_expr(max_iterations)
-                ));
+                let single =
+                    format!("for ({}, {}, {}, {}) {{", ident, format_expr(start), format_expr(end), format_expr(max_iterations));
+                if fits_on_line(self.indent, &single) {
+                    self.line(&single);
+                } else {
+                    let child_indent = self.indent + 1;
+                    let child_pad = indent_str(child_indent);
+                    let base_pad = indent_str(self.indent);
+                    let col = child_indent * INDENT_WIDTH;
+                    let start = format_expr_indented(start, 0, false, child_indent, col);
+                    let end = format_expr_indented(end, 0, false, child_indent, col);
+                    let max_iterations = format_expr_indented(max_iterations, 0, false, child_indent, col);
+                    self.line(&format!("for (\n{child_pad}{ident},\n{child_pad}{start},\n{child_pad}{end},\n{child_pad}{max_iterations}\n{base_pad}) {{"));
+                }
                 self.indent += 1;
                 for statement in body {
                     self.write_statement(statement);
@@ -1096,17 +1160,40 @@ impl SourceFormatter {
                 self.line("}");
             }
             Statement::Return { exprs, .. } => {
-                self.line(&format!("return({});", format_expr_list(exprs)));
+                let rendered = format_call_indented("return", exprs, self.indent, self.col_after(""));
+                self.line(&format!("{rendered};"));
             }
             Statement::Console { args, .. } => {
-                self.line(&format!("console.log({});", format_console_args(args)));
+                let rendered = format_call_indented("console.log", args, self.indent, self.col_after(""));
+                self.line(&format!("{rendered};"));
             }
         }
     }
 
     fn write_lock_requirement(&mut self, target: &str, expr: &Expr<'_>, message: &Option<String>) {
-        let message = message.as_ref().map(|message| format!(", {}", format_string_literal(message))).unwrap_or_default();
-        self.line(&format!("require({target} >= {}{message});", format_expr(expr)));
+        let message_str = message.as_ref().map(|message| format!(", {}", format_string_literal(message))).unwrap_or_default();
+        let single = format!("require({target} >= {}{message_str});", format_expr(expr));
+        if fits_on_line(self.indent, &single) {
+            self.line(&single);
+        } else {
+            let child_indent = self.indent + 1;
+            let child_pad = indent_str(child_indent);
+            let base_pad = indent_str(self.indent);
+            let prefix = format!("{target} >= ");
+            let rhs = format_expr_indented(expr, 0, false, child_indent, child_indent * INDENT_WIDTH + prefix.len());
+            if let Some(message) = message {
+                self.line(&format!(
+                    "require(\n{child_pad}{prefix}{rhs},\n{child_pad}{}\n{base_pad});",
+                    format_string_literal(message)
+                ));
+            } else {
+                self.line(&format!("require(\n{child_pad}{prefix}{rhs}\n{base_pad});"));
+            }
+        }
+    }
+
+    fn col_after(&self, prefix: &str) -> usize {
+        self.indent * INDENT_WIDTH + prefix.len()
     }
 
     fn line(&mut self, content: &str) {
@@ -1120,6 +1207,28 @@ impl SourceFormatter {
         }
         self.out.push_str(content);
     }
+}
+
+fn indent_str(indent: usize) -> String {
+    "    ".repeat(indent)
+}
+
+fn fits_on_line(indent: usize, text: &str) -> bool {
+    !text.contains('\n') && indent * INDENT_WIDTH + text.len() <= MAX_LINE_WIDTH
+}
+
+fn last_line_col(indent: usize, text: &str) -> usize {
+    match text.rsplit_once('\n') {
+        Some((_, tail)) => tail.len(),
+        None => indent * INDENT_WIDTH + text.len(),
+    }
+}
+
+fn needs_blank_line_between_items(prev: ContractItemRef<'_, '_>, next: ContractItemRef<'_, '_>) -> bool {
+    !matches!(
+        (prev, next),
+        (ContractItemRef::Field(_), ContractItemRef::Field(_)) | (ContractItemRef::Constant(_), ContractItemRef::Constant(_))
+    )
 }
 
 fn ordered_contract_items<'a, 'i>(contract: &'a ContractAst<'i>) -> Vec<ContractItemRef<'a, 'i>> {
@@ -1152,38 +1261,237 @@ fn ordered_contract_items<'a, 'i>(contract: &'a ContractAst<'i>) -> Vec<Contract
     items.into_iter().map(|(_, item)| item).collect()
 }
 
-fn format_function_attribute(attribute: &FunctionAttributeAst<'_>) -> String {
+fn format_function_attribute(attribute: &FunctionAttributeAst<'_>, indent: usize) -> String {
     let path = attribute.path.join(".");
     if attribute.args.is_empty() {
         return format!("#[{path}]");
     }
 
-    let args = attribute.args.iter().map(|arg| format!("{} = {}", arg.name, format_expr(&arg.expr))).collect::<Vec<_>>().join(", ");
-    format!("#[{path}({args})]")
+    let inline_args =
+        attribute.args.iter().map(|arg| format!("{} = {}", arg.name, format_expr(&arg.expr))).collect::<Vec<_>>().join(", ");
+    let single = format!("#[{path}({inline_args})]");
+    if fits_on_line(indent, &single) {
+        return single;
+    }
+
+    let child_indent = indent + 1;
+    let child_pad = indent_str(child_indent);
+    let base_pad = indent_str(indent);
+    let args = attribute
+        .args
+        .iter()
+        .map(|arg| {
+            let prefix = format!("{} = ", arg.name);
+            let value = format_expr_indented(&arg.expr, 0, false, child_indent, child_indent * INDENT_WIDTH + prefix.len());
+            format!("{child_pad}{prefix}{value}")
+        })
+        .collect::<Vec<_>>()
+        .join(",\n");
+    format!("#[{path}(\n{args}\n{base_pad})]")
 }
 
 fn format_params(params: &[ParamAst<'_>]) -> String {
     params.iter().map(|param| format!("{} {}", param.type_ref.type_name(), param.name)).collect::<Vec<_>>().join(", ")
 }
 
-fn format_state_bindings(bindings: &[StructBindingAst<'_>]) -> String {
-    bindings
-        .iter()
-        .map(|binding| format!("{}: {} {}", binding.field_name, binding.type_ref.type_name(), binding.name))
-        .collect::<Vec<_>>()
-        .join(", ")
+fn format_delimited_items(open: &str, items: &[String], close: &str, indent: usize, first_line_col: usize) -> String {
+    let single = format!("{open}{}{close}", items.join(", "));
+    if items.is_empty() || (!single.contains('\n') && first_line_col + single.len() <= MAX_LINE_WIDTH) {
+        return single;
+    }
+    let child_pad = indent_str(indent + 1);
+    let base_pad = indent_str(indent);
+    let body = items.iter().map(|item| format!("{child_pad}{item}")).collect::<Vec<_>>().join(",\n");
+    format!("{open}\n{body}\n{base_pad}{close}")
 }
 
-fn format_console_args(args: &[Expr<'_>]) -> String {
-    args.iter().map(format_expr).collect::<Vec<_>>().join(", ")
+fn format_state_bindings_lhs(struct_name: &str, bindings: &[StructBindingAst<'_>], indent: usize, first_line_col: usize) -> String {
+    let items = bindings
+        .iter()
+        .map(|binding| format!("{}: {} {}", binding.field_name, binding.type_ref.type_name(), binding.name))
+        .collect::<Vec<_>>();
+    format_delimited_items(&format!("{struct_name} {{"), &items, "} = ", indent, first_line_col)
 }
 
 fn format_expr_list(exprs: &[Expr<'_>]) -> String {
     exprs.iter().map(format_expr).collect::<Vec<_>>().join(", ")
 }
 
+fn format_call_indented(callee: &str, args: &[Expr<'_>], indent: usize, first_line_col: usize) -> String {
+    let single = format!("{callee}({})", format_expr_list(args));
+    if args.is_empty() || first_line_col + single.len() <= MAX_LINE_WIDTH {
+        return single;
+    }
+    let child_indent = indent + 1;
+    let child_pad = indent_str(child_indent);
+    let base_pad = indent_str(indent);
+    let formatted_args = args
+        .iter()
+        .map(|arg| format!("{child_pad}{}", format_expr_indented(arg, 0, false, child_indent, child_indent * INDENT_WIDTH)))
+        .collect::<Vec<_>>()
+        .join(",\n");
+    format!("{callee}(\n{formatted_args}\n{base_pad})")
+}
+
 fn format_expr(expr: &Expr<'_>) -> String {
     format_expr_with_prec(expr, 0, false)
+}
+
+fn format_expr_indented(expr: &Expr<'_>, parent_prec: u8, right_child: bool, indent: usize, first_line_col: usize) -> String {
+    let inline = format_expr_with_prec(expr, parent_prec, right_child);
+    if first_line_col + inline.len() <= MAX_LINE_WIDTH {
+        return inline;
+    }
+
+    let prec = expr_precedence(&expr.kind);
+    let needs_parens = prec < parent_prec || (right_child && prec == parent_prec);
+    let inner_indent = if needs_parens { indent + 1 } else { indent };
+    let inner_col = if needs_parens { inner_indent * INDENT_WIDTH } else { first_line_col };
+
+    let rendered = match &expr.kind {
+        ExprKind::StructLiteral { name, fields, .. } if !fields.is_empty() => {
+            let child_indent = inner_indent + 1;
+            let child_pad = indent_str(child_indent);
+            let base_pad = indent_str(inner_indent);
+            let body = fields
+                .iter()
+                .map(|field| {
+                    let prefix = format!("{}: ", field.name);
+                    let value = format_expr_indented(&field.expr, 0, false, child_indent, child_indent * INDENT_WIDTH + prefix.len());
+                    format!("{child_pad}{prefix}{value}")
+                })
+                .collect::<Vec<_>>()
+                .join(",\n");
+            format!("{name} {{\n{body}\n{base_pad}}}")
+        }
+        ExprKind::Call { name, args, .. } => {
+            if let (Some(type_ref), [source]) = (as_cast_type(name), args.as_slice()) {
+                format!("{} as {}", format_expr_indented(source, PREC_POSTFIX, false, inner_indent, inner_col), type_ref.type_name())
+            } else {
+                format_call_indented(name, args, inner_indent, inner_col)
+            }
+        }
+        ExprKind::New { name, args, .. } => format_call_indented(&format!("new {name}"), args, inner_indent, inner_col),
+        ExprKind::Append { source, args, .. } => {
+            let source_str = format_expr_indented(source, PREC_POSTFIX, false, inner_indent, inner_col);
+            let callee = format!("{source_str}.append");
+            format_call_indented(&callee, args, inner_indent, last_line_col(inner_indent, &source_str) + ".append".len())
+        }
+        ExprKind::Slice { source, start, end, .. } => {
+            let source_str = format_expr_indented(source, PREC_POSTFIX, false, inner_indent, inner_col);
+            let callee = format!("{source_str}.slice");
+            format_call_indented(
+                &callee,
+                &[(**start).clone(), (**end).clone()],
+                inner_indent,
+                last_line_col(inner_indent, &source_str) + ".slice".len(),
+            )
+        }
+        ExprKind::Split { source, index, part, .. } => {
+            let source_str = format_expr_indented(source, PREC_POSTFIX, false, inner_indent, inner_col);
+            let index_str =
+                format_expr_indented(index, 0, false, inner_indent, last_line_col(inner_indent, &source_str) + ".split(".len());
+            format!(
+                "{source_str}.split({index_str}).{}",
+                match part {
+                    SplitPart::Left => 0,
+                    SplitPart::Right => 1,
+                }
+            )
+        }
+        ExprKind::ArrayIndex { source, index } => {
+            let source_str = format_expr_indented(source, PREC_POSTFIX, false, inner_indent, inner_col);
+            let index_str = format_expr_indented(index, 0, false, inner_indent, last_line_col(inner_indent, &source_str) + 1);
+            format!("{source_str}[{index_str}]")
+        }
+        ExprKind::FieldAccess { source, field, .. } => {
+            format!("{}.{}", format_expr_indented(source, PREC_POSTFIX, false, inner_indent, inner_col), field)
+        }
+        ExprKind::UnarySuffix { source, kind, .. } => {
+            format!("{}{}", format_expr_indented(source, PREC_POSTFIX, false, inner_indent, inner_col), unary_suffix_str(*kind))
+        }
+        ExprKind::Array { type_ref, values, .. }
+            if !values.is_empty()
+                && !(try_format_byte_array(values).is_some()
+                    && matches!(type_ref.base, TypeBase::Byte)
+                    && type_ref.array_dims.len() == 1) =>
+        {
+            let child_indent = inner_indent + 1;
+            let child_pad = indent_str(child_indent);
+            let base_pad = indent_str(inner_indent);
+            let body = values
+                .iter()
+                .map(|value| {
+                    format!("{child_pad}{}", format_expr_indented(value, 0, false, child_indent, child_indent * INDENT_WIDTH))
+                })
+                .collect::<Vec<_>>()
+                .join(",\n");
+            format!("{}{{\n{body}\n{base_pad}}}", type_ref.type_name())
+        }
+        ExprKind::Unary { op, expr } => {
+            let op_str = unary_op_str(*op);
+            format!("{op_str}{}", format_expr_indented(expr, PREC_UNARY, false, inner_indent, inner_col + op_str.len()))
+        }
+        ExprKind::Binary { op, left, right } => {
+            let op_prec = binary_precedence(*op);
+            let op_str = binary_op_str(*op);
+            let cont_indent = inner_indent + 1;
+            let cont_pad = indent_str(cont_indent);
+            let cont_col = cont_indent * INDENT_WIDTH + op_str.len() + 1;
+            if is_associative_binary_op(*op) {
+                let mut operands = Vec::new();
+                collect_binary_chain(expr, *op, &mut operands);
+                let mut out = format_expr_indented(operands[0], op_prec, false, inner_indent, inner_col);
+                for operand in &operands[1..] {
+                    out.push('\n');
+                    out.push_str(&cont_pad);
+                    out.push_str(op_str);
+                    out.push(' ');
+                    out.push_str(&format_expr_indented(operand, op_prec, true, cont_indent, cont_col));
+                }
+                out
+            } else {
+                let left_str = format_expr_indented(left, op_prec, false, inner_indent, inner_col);
+                let right_str = format_expr_indented(right, op_prec, true, cont_indent, cont_col);
+                format!("{left_str}\n{cont_pad}{op_str} {right_str}")
+            }
+        }
+        ExprKind::Ternary { condition, then_expr, else_expr } => {
+            let cont_indent = inner_indent + 1;
+            let cont_pad = indent_str(cont_indent);
+            let cont_col = cont_indent * INDENT_WIDTH + 2;
+            let cond_str = format_expr_indented(condition, binary_precedence(BinaryOp::Or), false, inner_indent, inner_col);
+            let then_str = format_expr_indented(then_expr, 0, false, cont_indent, cont_col);
+            let else_str = format_expr_indented(else_expr, prec, false, cont_indent, cont_col);
+            format!("{cond_str}\n{cont_pad}? {then_str}\n{cont_pad}: {else_str}")
+        }
+        _ => return inline,
+    };
+
+    if needs_parens {
+        if rendered.contains('\n') {
+            format!("(\n{}{rendered}\n{})", indent_str(inner_indent), indent_str(indent))
+        } else {
+            format!("({rendered})")
+        }
+    } else {
+        rendered
+    }
+}
+
+fn is_associative_binary_op(op: BinaryOp) -> bool {
+    matches!(op, BinaryOp::Or | BinaryOp::And | BinaryOp::BitOr | BinaryOp::BitXor | BinaryOp::BitAnd | BinaryOp::Add | BinaryOp::Mul)
+}
+
+fn collect_binary_chain<'a, 'i>(expr: &'a Expr<'i>, op: BinaryOp, out: &mut Vec<&'a Expr<'i>>) {
+    if let ExprKind::Binary { op: child_op, left, right } = &expr.kind
+        && *child_op == op
+    {
+        collect_binary_chain(left, op, out);
+        out.push(right);
+    } else {
+        out.push(expr);
+    }
 }
 
 fn format_expr_with_prec(expr: &Expr<'_>, parent_prec: u8, right_child: bool) -> String {
