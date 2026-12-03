@@ -758,14 +758,7 @@ fn validate_struct_destructure_statement_shape<'i>(
 ) -> Result<(), CompilerError> {
     let expected_type = TypeRef { base: TypeBase::Custom(expected_struct_name.to_string()), array_dims: Vec::new() };
     let expr_type = ctx.check_expr(expr, Some(&expected_type))?;
-    let direct_read_input_state = matches!(&expr.kind, ExprKind::Call { name, .. } if name == "readInputState");
-    validate_struct_destructure_bindings(
-        bindings,
-        &expr_type,
-        direct_read_input_state.then_some("readInputState"),
-        ctx.structs,
-        ctx.constants,
-    )?;
+    validate_struct_destructure_bindings(bindings, &expr_type, ctx.structs, ctx.constants)?;
     for binding in bindings {
         ensure_array_elements_have_known_size(&binding.type_ref, ctx.structs, ctx.constants, &binding.type_ref.type_name())?;
         insert_type_binding(ctx.types, &binding.name, &binding.type_ref);
@@ -1049,7 +1042,6 @@ fn validate_for_statement_shape<'i>(
 fn validate_struct_destructure_bindings<'i>(
     bindings: &[StructBindingAst<'i>],
     expr_type: &TypeRef,
-    state_reader: Option<&str>,
     structs: &StructRegistry,
     constants: &HashMap<String, Expr<'i>>,
 ) -> Result<(), CompilerError> {
@@ -1080,11 +1072,6 @@ fn validate_struct_destructure_bindings<'i>(
         if !type_refs_equal(&binding.type_ref, &field.type_ref, constants)? {
             return Err(CompilerError::Unsupported(format!("struct field '{}' expects {}", field.name, field.type_ref.type_name())));
         }
-        if let Some(state_reader) = state_reader
-            && is_struct(&binding.type_ref, structs)
-        {
-            return Err(CompilerError::Unsupported(format!("{state_reader} does not support nested struct fields")));
-        }
     }
 
     Ok(())
@@ -1102,7 +1089,7 @@ fn validate_state_function_call_assign<'i>(
         return Err(CompilerError::Unsupported("readInputState requires contract fields".to_string()));
     }
     let expected = TypeRef { base: TypeBase::Custom(target_struct.to_string()), array_dims: Vec::new() };
-    validate_struct_destructure_bindings(bindings, &expected, None, structs, constants)
+    validate_struct_destructure_bindings(bindings, &expected, structs, constants)
 }
 
 fn initial_function_types<'i>(contract: &ContractAst<'i>, function: &FunctionAst<'i>) -> Result<TypeMap, CompilerError> {

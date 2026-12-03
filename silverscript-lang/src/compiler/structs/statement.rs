@@ -69,26 +69,39 @@ pub(super) fn lower_statements<'i>(
                 });
             }
             Statement::StateFunctionCallAssign { target_struct, bindings, name, args, span, target_struct_span, name_span } => {
-                let lowered_args = args.iter().map(|arg| lower_scalar_expr(arg, scope, lowerer)).collect::<Result<Vec<_>, _>>()?;
-                let lowered_bindings = flatten_state_bindings(bindings, lowerer.structs)?;
-                for binding in bindings {
-                    scope.declare(binding.name.clone(), binding.type_ref.clone());
-                }
-                lowered.push(Statement::StateFunctionCallAssign {
-                    target_struct: target_struct.clone(),
-                    bindings: lowered_bindings,
-                    name: name.clone(),
-                    args: lowered_args,
-                    span: *span,
-                    target_struct_span: *target_struct_span,
-                    name_span: *name_span,
-                });
+                lowered.push(lower_state_function_call_assign(
+                    target_struct,
+                    bindings,
+                    name,
+                    args,
+                    *span,
+                    *target_struct_span,
+                    *name_span,
+                    scope,
+                    lowerer,
+                )?);
             }
-            Statement::StructDestructure { struct_name, bindings, expr, span, .. } => {
-                for binding in bindings {
-                    scope.declare(binding.name.clone(), binding.type_ref.clone());
+            Statement::StructDestructure { struct_name, bindings, expr, span, struct_name_span } => {
+                if let ExprKind::Call { name, args, name_span } = &expr.kind
+                    && matches!(name.as_str(), "readInputState" | "readInputStateWithTemplate")
+                {
+                    lowered.push(lower_state_function_call_assign(
+                        struct_name,
+                        bindings,
+                        name,
+                        args,
+                        *span,
+                        *struct_name_span,
+                        *name_span,
+                        scope,
+                        lowerer,
+                    )?);
+                } else {
+                    for binding in bindings {
+                        scope.declare(binding.name.clone(), binding.type_ref.clone());
+                    }
+                    lowered.extend(lower_struct_destructure_statement(struct_name, bindings, expr, *span, scope, lowerer)?);
                 }
-                lowered.extend(lower_struct_destructure_statement(struct_name, bindings, expr, *span, scope, lowerer)?);
             }
             Statement::Assign { .. } => lowered.extend(lower_assignment(stmt, scope, lowerer)?),
             Statement::RequireAgeDaa { expr, message, span, target_span, message_span } => lowered.push(Statement::RequireAgeDaa {
@@ -161,6 +174,34 @@ pub(super) fn lower_statements<'i>(
         }
     }
     Ok(lowered)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn lower_state_function_call_assign<'i>(
+    target_struct: &str,
+    bindings: &[StructBindingAst<'i>],
+    name: &str,
+    args: &[Expr<'i>],
+    span: crate::span::Span<'i>,
+    target_struct_span: crate::span::Span<'i>,
+    name_span: crate::span::Span<'i>,
+    scope: &mut LoweringScope,
+    lowerer: &StructLowerer<'_, 'i>,
+) -> Result<Statement<'i>, CompilerError> {
+    let lowered_args = args.iter().map(|arg| lower_scalar_expr(arg, scope, lowerer)).collect::<Result<Vec<_>, _>>()?;
+    let lowered_bindings = flatten_state_bindings(bindings, lowerer.structs)?;
+    for binding in bindings {
+        scope.declare(binding.name.clone(), binding.type_ref.clone());
+    }
+    Ok(Statement::StateFunctionCallAssign {
+        target_struct: target_struct.to_string(),
+        bindings: lowered_bindings,
+        name: name.to_string(),
+        args: lowered_args,
+        span,
+        target_struct_span,
+        name_span,
+    })
 }
 
 fn flatten_state_bindings<'i>(

@@ -10330,9 +10330,24 @@ fn runs_read_input_state_with_template_destructuring_nested_structs() {
                 require(remoteMeta.b == 19);
                 require(remoteMeta.active);
                 require(topX == 42);
+
+                RemoteState {{x: int parenTopX, meta: Meta parenRemoteMeta}} = (readInputStateWithTemplate(
+                    1,
+                    {},
+                    {},
+                    byte[32](0x{})
+                ));
+                require(parenRemoteMeta.inner.x == 7);
+                require(parenRemoteMeta.inner.tag == byte[_](0xabcd));
+                require(parenRemoteMeta.b == 19);
+                require(parenRemoteMeta.active);
+                require(parenTopX == 42);
             }}
         }}
     "#,
+        template_prefix.len(),
+        template_suffix.len(),
+        template_hash.iter().map(|byte| format!("{byte:02x}")).collect::<String>(),
         template_prefix.len(),
         template_suffix.len(),
         template_hash.iter().map(|byte| format!("{byte:02x}")).collect::<String>(),
@@ -10384,6 +10399,12 @@ fn runs_read_input_state_with_nested_struct_fields() {
                 require(in1Meta.inner.tag == byte[_](0x3412));
                 require(in1Meta.x == 18);
                 require(in1Count == 99);
+
+                State {count: int parenCount, meta: Meta parenMeta} = (readInputState(1));
+                require(parenMeta.inner.x == 8);
+                require(parenMeta.inner.tag == byte[_](0x3412));
+                require(parenMeta.x == 18);
+                require(parenCount == 99);
 
                 check(readInputState(1));
             }
