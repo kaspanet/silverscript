@@ -1036,15 +1036,11 @@ impl<'a> SourceFormatter<'a> {
                     self.write_comments(&CommentAnchor::Fields);
                 }
                 self.write_comments(&CommentAnchor::Field(index));
-                let prefix = format!("{} {} = ", field.type_ref.type_name(), field.name);
-                let value = format_expr_indented(&field.expr, 0, false, self.indent, self.col_after(&prefix));
-                self.line(&format!("{prefix}{value};"));
+                self.write_assignment(&format!("{} {}", field.type_ref.type_name(), field.name), &field.expr);
             }
             ContractItemRef::Constant(index, constant) => {
                 self.write_comments(&CommentAnchor::Constant(index));
-                let prefix = format!("{} constant {} = ", constant.type_ref.type_name(), constant.name);
-                let value = format_expr_indented(&constant.expr, 0, false, self.indent, self.col_after(&prefix));
-                self.line(&format!("{prefix}{value};"));
+                self.write_assignment(&format!("{} constant {}", constant.type_ref.type_name(), constant.name), &constant.expr);
             }
             ContractItemRef::Function(index, function) => {
                 self.write_comments(&CommentAnchor::Function(index));
@@ -1120,18 +1116,14 @@ impl<'a> SourceFormatter<'a> {
             Statement::VariableDefinition { type_ref, modifiers, name, expr, .. } => {
                 let modifiers = if modifiers.is_empty() { String::new() } else { format!(" {}", modifiers.join(" ")) };
                 if let Some(expr) = expr {
-                    let prefix = format!("{}{} {} = ", type_ref.type_name(), modifiers, name);
-                    let value = format_expr_indented(expr, 0, false, self.indent, self.col_after(&prefix));
-                    self.line(&format!("{prefix}{value};"));
+                    self.write_assignment(&format!("{}{} {}", type_ref.type_name(), modifiers, name), expr);
                 } else {
                     self.line(&format!("{}{} {};", type_ref.type_name(), modifiers, name));
                 }
             }
             Statement::TupleAssignment { left_type_ref, left_name, right_type_ref, right_name, expr, .. } => {
-                let prefix =
-                    format!("({} {}, {} {}) = ", left_type_ref.type_name(), left_name, right_type_ref.type_name(), right_name);
-                let value = format_expr_indented(expr, 0, false, self.indent, self.col_after(&prefix));
-                self.line(&format!("{prefix}{value};"));
+                let lhs = format!("({} {}, {} {})", left_type_ref.type_name(), left_name, right_type_ref.type_name(), right_name);
+                self.write_assignment(&lhs, expr);
             }
             Statement::FunctionCall { name, args, .. } => {
                 let rendered = format_call_indented(name, args, self.indent, self.col_after(""));
@@ -1162,9 +1154,7 @@ impl<'a> SourceFormatter<'a> {
                 self.line(&format!("{lhs}{rhs};"));
             }
             Statement::Assign { name, expr, .. } => {
-                let prefix = format!("{name} = ");
-                let value = format_expr_indented(expr, 0, false, self.indent, self.col_after(&prefix));
-                self.line(&format!("{prefix}{value};"));
+                self.write_assignment(name, expr);
             }
             Statement::RequireAgeDaa { expr, message, .. } => self.write_lock_requirement("this.ageDaa", expr, message),
             Statement::RequireTxDaa { expr, message, .. } => self.write_lock_requirement("tx.daa", expr, message),
@@ -1253,6 +1243,19 @@ impl<'a> SourceFormatter<'a> {
                 let rendered = format_call_indented("console.log", args, self.indent, self.col_after(""));
                 self.line(&format!("{rendered};"));
             }
+        }
+    }
+
+    fn write_assignment(&mut self, lhs: &str, expr: &Expr<'_>) {
+        let prefix = format!("{lhs} = ");
+        let col = self.col_after(&prefix);
+        let value = format_expr_indented(expr, 0, false, self.indent, col);
+        let rhs = format!("{value};");
+        // Keep the RHS intact if moving it to the next line is enough.
+        if col + rhs.len() > MAX_LINE_WIDTH && fits_on_line(self.indent + 1, &rhs) {
+            self.line(&format!("{lhs} =\n{}{rhs}", indent_str(self.indent + 1)));
+        } else {
+            self.line(&format!("{prefix}{rhs}"));
         }
     }
 

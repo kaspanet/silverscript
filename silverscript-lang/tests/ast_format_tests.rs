@@ -572,3 +572,33 @@ fn formats_long_prefixed_append_and_slice_within_line_width() {
     let round_tripped = compile_contract_ast(&reparsed, &[], CompileOptions::default()).expect("wrapped AST compiles");
     assert_eq!(round_tripped.bytecode, direct.bytecode);
 }
+
+#[test]
+fn wraps_long_initializer_after_equals_without_splitting_the_literal() {
+    let hash = "0123456789abcdef".repeat(4);
+    let source = format!(
+        r#"contract LongInitializer() {{
+    byte[32] constant linked_actor_template_hash_with_a_long_name = byte[32](0x{hash});
+    int constant MIN = 1;
+
+    entry main(int value) {{
+        require(value >= MIN);
+        require(linked_actor_template_hash_with_a_long_name.length == 32);
+    }}
+}}
+"#
+    );
+
+    let ast = parse_contract_ast(&source).expect("parse succeeds");
+    let formatted = format_contract_ast(&ast);
+    let wrapped = format!("    byte[32] constant linked_actor_template_hash_with_a_long_name =\n        byte[32](0x{hash});\n");
+    assert!(formatted.contains(&wrapped), "{formatted}");
+    assert!(formatted.contains("    int constant MIN = 1;\n"));
+    assert!(formatted.lines().all(|line| line.len() <= 100), "{formatted}");
+
+    let reparsed = parse_contract_ast(&formatted).expect("wrapped initializer reparses");
+    assert_eq!(format_contract_ast(&reparsed), formatted);
+    let direct = compile_contract_ast(&ast, &[], CompileOptions::default()).expect("original AST compiles");
+    let round_tripped = compile_contract_ast(&reparsed, &[], CompileOptions::default()).expect("wrapped AST compiles");
+    assert_eq!(round_tripped.bytecode, direct.bytecode);
+}
