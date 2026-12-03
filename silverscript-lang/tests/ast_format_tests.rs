@@ -546,3 +546,29 @@ contract Commented(int init_a, int init_b) {
     let round_tripped = compile_contract_ast(&reparsed, &ctor_args, CompileOptions::default()).expect("commented AST compiles");
     assert_eq!(round_tripped.bytecode, direct.bytecode);
 }
+
+#[test]
+fn formats_long_prefixed_append_and_slice_within_line_width() {
+    let source = r#"contract PrefixedCalls() {
+    entry main(int[] very_long_accumulator_items_name, int first_extra_value, int second_extra_value, byte[] payload_bytes) {
+        int[] updated_very_long_accumulator_items_name = very_long_accumulator_items_name.append(first_extra_value, second_extra_value);
+        byte[] sliced_payload_segment_value_with_long_name = payload_bytes.slice(first_extra_value, second_extra_value);
+        require(updated_very_long_accumulator_items_name.length > 0 && sliced_payload_segment_value_with_long_name.length >= 0);
+    }
+}
+"#;
+
+    let ast = parse_contract_ast(source).expect("parse succeeds");
+    let formatted = format_contract_ast(&ast);
+
+    assert!(formatted.contains("very_long_accumulator_items_name.append(\n"), "expected wrapped append:\n{formatted}");
+    assert!(formatted.contains("payload_bytes.slice(\n"), "expected wrapped slice:\n{formatted}");
+    for line in formatted.lines() {
+        assert!(line.len() <= 100, "formatted line exceeded 100 columns ({}): {line}", line.len());
+    }
+    let reparsed = parse_contract_ast(&formatted).expect("wrapped append/slice reparses");
+    assert_eq!(format_contract_ast(&reparsed), formatted);
+    let direct = compile_contract_ast(&ast, &[], CompileOptions::default()).expect("original AST compiles");
+    let round_tripped = compile_contract_ast(&reparsed, &[], CompileOptions::default()).expect("wrapped AST compiles");
+    assert_eq!(round_tripped.bytecode, direct.bytecode);
+}

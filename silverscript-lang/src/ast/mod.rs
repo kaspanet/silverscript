@@ -1145,19 +1145,19 @@ impl<'a> SourceFormatter<'a> {
                     self.indent,
                     self.col_after(""),
                 );
-                let rhs_col = last_line_col(self.indent, &lhs);
+                let rhs_col = col_after(self.col_after(""), &lhs);
                 let rhs = format_call_indented(name, args, self.indent, rhs_col);
                 self.line(&format!("{lhs}{rhs};"));
             }
             Statement::StateFunctionCallAssign { target_struct, bindings, name, args, .. } => {
                 let lhs = format_state_bindings_lhs(target_struct, bindings, self.indent, self.col_after(""));
-                let rhs_col = last_line_col(self.indent, &lhs);
+                let rhs_col = col_after(self.col_after(""), &lhs);
                 let rhs = format_call_indented(name, args, self.indent, rhs_col);
                 self.line(&format!("{lhs}{rhs};"));
             }
             Statement::StructDestructure { struct_name, bindings, expr, .. } => {
                 let lhs = format_state_bindings_lhs(struct_name, bindings, self.indent, self.col_after(""));
-                let rhs_col = last_line_col(self.indent, &lhs);
+                let rhs_col = col_after(self.col_after(""), &lhs);
                 let rhs = format_expr_indented(expr, 0, false, self.indent, rhs_col);
                 self.line(&format!("{lhs}{rhs};"));
             }
@@ -1303,10 +1303,10 @@ fn fits_on_line(indent: usize, text: &str) -> bool {
     !text.contains('\n') && indent * INDENT_WIDTH + text.len() <= MAX_LINE_WIDTH
 }
 
-fn last_line_col(indent: usize, text: &str) -> usize {
+fn col_after(start_col: usize, text: &str) -> usize {
     match text.rsplit_once('\n') {
         Some((_, tail)) => tail.len(),
-        None => indent * INDENT_WIDTH + text.len(),
+        None => start_col + text.len(),
     }
 }
 
@@ -1406,7 +1406,7 @@ fn format_expr_list(exprs: &[Expr<'_>]) -> String {
 
 fn format_call_indented(callee: &str, args: &[Expr<'_>], indent: usize, first_line_col: usize) -> String {
     let single = format!("{callee}({})", format_expr_list(args));
-    if args.is_empty() || first_line_col + single.len() <= MAX_LINE_WIDTH {
+    if args.is_empty() || col_after(first_line_col, &single) <= MAX_LINE_WIDTH {
         return single;
     }
     let child_indent = indent + 1;
@@ -1462,22 +1462,16 @@ fn format_expr_indented(expr: &Expr<'_>, parent_prec: u8, right_child: bool, ind
         ExprKind::Append { source, args, .. } => {
             let source_str = format_expr_indented(source, PREC_POSTFIX, false, inner_indent, inner_col);
             let callee = format!("{source_str}.append");
-            format_call_indented(&callee, args, inner_indent, last_line_col(inner_indent, &source_str) + ".append".len())
+            format_call_indented(&callee, args, inner_indent, inner_col)
         }
         ExprKind::Slice { source, start, end, .. } => {
             let source_str = format_expr_indented(source, PREC_POSTFIX, false, inner_indent, inner_col);
             let callee = format!("{source_str}.slice");
-            format_call_indented(
-                &callee,
-                &[(**start).clone(), (**end).clone()],
-                inner_indent,
-                last_line_col(inner_indent, &source_str) + ".slice".len(),
-            )
+            format_call_indented(&callee, &[(**start).clone(), (**end).clone()], inner_indent, inner_col)
         }
         ExprKind::Split { source, index, part, .. } => {
             let source_str = format_expr_indented(source, PREC_POSTFIX, false, inner_indent, inner_col);
-            let index_str =
-                format_expr_indented(index, 0, false, inner_indent, last_line_col(inner_indent, &source_str) + ".split(".len());
+            let index_str = format_expr_indented(index, 0, false, inner_indent, col_after(inner_col, &source_str) + ".split(".len());
             format!(
                 "{source_str}.split({index_str}).{}",
                 match part {
@@ -1488,7 +1482,7 @@ fn format_expr_indented(expr: &Expr<'_>, parent_prec: u8, right_child: bool, ind
         }
         ExprKind::ArrayIndex { source, index } => {
             let source_str = format_expr_indented(source, PREC_POSTFIX, false, inner_indent, inner_col);
-            let index_str = format_expr_indented(index, 0, false, inner_indent, last_line_col(inner_indent, &source_str) + 1);
+            let index_str = format_expr_indented(index, 0, false, inner_indent, col_after(inner_col, &source_str) + 1);
             format!("{source_str}[{index_str}]")
         }
         ExprKind::FieldAccess { source, field, .. } => {
