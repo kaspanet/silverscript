@@ -44,8 +44,8 @@ use static_check::{is_const_expr, validate_constructor_argument, validate_expr_m
 pub use structs::flattened_struct_name;
 pub(super) use structs::{
     StructArrayParamGroups, StructRegistry, build_struct_registry, dynamic_struct_array_param_groups, ensure_known_type,
-    ensure_known_type_without_struct_arrays, flatten_constructor_args_env, flatten_type_leaves, flattened_struct_field_specs_for_type,
-    is_struct, is_struct_array, lower_structs_contract, struct_name, validate_struct_graph,
+    ensure_known_type_without_struct_arrays, flatten_constructor_args_env, flatten_type_leaves, flattened_state_field_name, is_struct,
+    is_struct_array, lower_structs_contract, struct_name, validate_struct_graph,
 };
 pub(super) use type_system::{append_type, array_size as array_type_size, concat_types, fixed_type_size, type_refs_equal};
 use validate_output_state::lower_validate_output_state;

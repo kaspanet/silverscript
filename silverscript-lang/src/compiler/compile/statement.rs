@@ -628,18 +628,18 @@ fn compile_read_input_state_statement<'i>(
                 ));
             };
 
-            let struct_spec =
-                structs.get(target_struct).ok_or_else(|| CompilerError::Unsupported(format!("unknown struct '{target_struct}'")))?;
-            if bindings_by_field.len() != struct_spec.fields.len() {
+            if !structs.contains_key(target_struct) {
+                return Err(CompilerError::Unsupported(format!("unknown struct '{target_struct}'")));
+            }
+            let layout_leaves =
+                flatten_type_leaves(&TypeRef { base: TypeBase::Custom(target_struct.to_string()), array_dims: Vec::new() }, structs)?;
+            if bindings_by_field.len() != layout_leaves.len() {
                 return Err(CompilerError::Unsupported(
                     "readInputStateWithTemplate bindings must include all target fields exactly once".to_string(),
                 ));
             }
 
-            let layout_field_types = flattened_struct_field_specs_for_type(
-                &TypeRef { base: TypeBase::Custom(target_struct.to_string()), array_dims: Vec::new() },
-                structs,
-            )?;
+            let layout_field_types = layout_leaves.iter().map(|leaf| leaf.type_ref.clone()).collect::<Vec<_>>();
             compile_read_input_state_with_template_validation(
                 args,
                 ctx.stack_bindings,
@@ -660,20 +660,21 @@ fn compile_read_input_state_statement<'i>(
             )?;
             let mut field_chunk_offset = 0usize;
 
-            for field in &struct_spec.fields {
-                let binding = bindings_by_field.get(field.name.as_str()).ok_or_else(|| {
+            for leaf in &layout_leaves {
+                let field_name = flattened_state_field_name(&leaf.path);
+                let binding = bindings_by_field.get(field_name.as_str()).ok_or_else(|| {
                     CompilerError::Unsupported(
                         "readInputStateWithTemplate bindings must include all target fields exactly once".to_string(),
                     )
                 })?;
                 debug_assert_eq!(
-                    binding.type_ref, field.type_ref,
+                    binding.type_ref, leaf.type_ref,
                     "type_check must validate readInputStateWithTemplate destructuring binding types"
                 );
 
                 let binding_expr = read_input_state_field_expr(
                     &input_idx,
-                    &field.type_ref,
+                    &leaf.type_ref,
                     state_start_offset_expr.clone(),
                     field_chunk_offset,
                     bytecode_size_expr.clone(),
@@ -687,7 +688,7 @@ fn compile_read_input_state_statement<'i>(
                     binding_expr,
                 )?);
 
-                let field_chunk_size = encoded_type_chunk_size(&field.type_ref, ctx.contract_constants)?;
+                let field_chunk_size = encoded_type_chunk_size(&leaf.type_ref, ctx.contract_constants)?;
                 field_chunk_offset = checked_add(field_chunk_offset, field_chunk_size)?;
             }
 

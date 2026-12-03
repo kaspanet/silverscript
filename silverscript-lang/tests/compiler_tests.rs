@@ -10159,6 +10159,356 @@ fn read_input_state_with_template_checks_argument_types() {
 }
 
 #[test]
+fn runs_read_input_state_with_template_into_nested_struct_variable() {
+    let target_hash_value = vec![0x44u8; 32];
+    let target_hash_hex = target_hash_value.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+
+    let target_source = r#"
+        contract A(
+            int initAX,
+            byte[2] initATag,
+            int initBX,
+            byte[2] initBTag,
+            bool initActive,
+            int initX,
+            byte[32] initTargetHash
+        ) {
+            struct Pair {
+                int x;
+                byte[2] tag;
+            }
+            struct Meta {
+                Pair a;
+                Pair b;
+                bool active;
+            }
+
+            Meta meta = Meta {
+                a: Pair { x: initAX, tag: initATag },
+                b: Pair { x: initBX, tag: initBTag },
+                active: initActive
+            };
+            int x = initX;
+            byte[32] targetHash = initTargetHash;
+
+            entry noop() {
+                require(true);
+            }
+        }
+    "#;
+    let target_input_compiled = compile_contract(
+        target_source,
+        &[
+            11.into(),
+            vec![0x12u8, 0x34u8].into(),
+            22.into(),
+            vec![0x56u8, 0x78u8].into(),
+            true.into(),
+            33.into(),
+            target_hash_value.clone().into(),
+        ],
+        CompileOptions::default(),
+    )
+    .expect("compile nested-state target succeeds");
+    let (template_prefix, template_suffix, template_hash) = compiled_template_parts_and_hash(&target_input_compiled);
+
+    let reader_source = format!(
+        r#"
+        contract Reader(int initRound) {{
+            struct Pair {{
+                int x;
+                byte[2] tag;
+            }}
+            struct Meta {{
+                Pair a;
+                Pair b;
+                bool active;
+            }}
+            struct RemoteState {{
+                Meta meta;
+                int x;
+                byte[32] targetHash;
+            }}
+
+            int round = initRound;
+
+            function checkMeta(Meta m) {{
+                require(m.a.x == 11);
+                require(m.a.tag == byte[_](0x1234));
+                require(m.b.x == 22);
+                require(m.b.tag == byte[_](0x5678));
+                require(m.active);
+            }}
+
+            entry main() {{
+                RemoteState remote = readInputStateWithTemplate(
+                    1,
+                    {},
+                    {},
+                    byte[32](0x{})
+                );
+                require(round == 5);
+                checkMeta(remote.meta);
+                require(remote.x == 33);
+                require(remote.targetHash == byte[32](0x{target_hash_hex}));
+            }}
+        }}
+    "#,
+        template_prefix.len(),
+        template_suffix.len(),
+        template_hash.iter().map(|byte| format!("{byte:02x}")).collect::<String>(),
+    );
+
+    let result = run_read_input_state_with_template_case(&reader_source, &[5.into()], &target_input_compiled);
+    assert!(
+        result.is_ok(),
+        "readInputStateWithTemplate should decode nested structs into a typed struct variable: {}",
+        result.unwrap_err()
+    );
+}
+
+#[test]
+fn runs_read_input_state_with_template_destructuring_nested_structs() {
+    let target_source = r#"
+        contract A(int initAX, byte[2] initATag, int initBX, bool initActive, int initX) {
+            struct Inner {
+                int x;
+                byte[2] tag;
+            }
+            struct Meta {
+                Inner inner;
+                int b;
+                bool active;
+            }
+
+            Meta meta = Meta {
+                inner: Inner { x: initAX, tag: initATag },
+                b: initBX,
+                active: initActive
+            };
+            int x = initX;
+
+            entry noop() {
+                require(true);
+            }
+        }
+    "#;
+    let target_input_compiled = compile_contract(
+        target_source,
+        &[7.into(), vec![0xab_u8, 0xcd_u8].into(), 19.into(), true.into(), 42.into()],
+        CompileOptions::default(),
+    )
+    .expect("compile nested-state target succeeds");
+    let (template_prefix, template_suffix, template_hash) = compiled_template_parts_and_hash(&target_input_compiled);
+
+    let reader_source = format!(
+        r#"
+        contract Reader() {{
+            struct Inner {{
+                int x;
+                byte[2] tag;
+            }}
+            struct Meta {{
+                Inner inner;
+                int b;
+                bool active;
+            }}
+            struct RemoteState {{
+                Meta meta;
+                int x;
+            }}
+
+            entry main() {{
+                RemoteState {{x: int topX, meta: Meta remoteMeta}} = readInputStateWithTemplate(
+                    1,
+                    {},
+                    {},
+                    byte[32](0x{})
+                );
+                require(remoteMeta.inner.x == 7);
+                require(remoteMeta.inner.tag == byte[_](0xabcd));
+                require(remoteMeta.b == 19);
+                require(remoteMeta.active);
+                require(topX == 42);
+
+                RemoteState {{x: int parenTopX, meta: Meta parenRemoteMeta}} = (readInputStateWithTemplate(
+                    1,
+                    {},
+                    {},
+                    byte[32](0x{})
+                ));
+                require(parenRemoteMeta.inner.x == 7);
+                require(parenRemoteMeta.inner.tag == byte[_](0xabcd));
+                require(parenRemoteMeta.b == 19);
+                require(parenRemoteMeta.active);
+                require(parenTopX == 42);
+            }}
+        }}
+    "#,
+        template_prefix.len(),
+        template_suffix.len(),
+        template_hash.iter().map(|byte| format!("{byte:02x}")).collect::<String>(),
+        template_prefix.len(),
+        template_suffix.len(),
+        template_hash.iter().map(|byte| format!("{byte:02x}")).collect::<String>(),
+    );
+
+    let result = run_read_input_state_with_template_case(&reader_source, &[], &target_input_compiled);
+    assert!(
+        result.is_ok(),
+        "readInputStateWithTemplate destructuring should support nested structs regardless of field order: {}",
+        result.unwrap_err()
+    );
+}
+
+#[test]
+fn runs_read_input_state_with_nested_struct_fields() {
+    let source = r#"
+        contract C(int initAX, byte[2] initATag, int initCount) {
+            struct Inner {
+                int x;
+                byte[2] tag;
+            }
+            struct Meta {
+                Inner inner;
+                int x;
+            }
+
+            Meta meta = Meta {
+                inner: Inner { x: initAX, tag: initATag },
+                x: initAX + 10
+            };
+            int count = initCount;
+
+            function check(State remote) {
+                require(remote.meta.inner.x == 8);
+                require(remote.meta.inner.tag == byte[_](0x3412));
+                require(remote.meta.x == 18);
+                require(remote.count == 99);
+            }
+
+            entry main() {
+                State in1 = readInputState(1);
+                require(in1.meta.inner.x == 8);
+                require(in1.meta.inner.tag == byte[_](0x3412));
+                require(in1.meta.x == 18);
+                require(in1.count == 99);
+
+                State {count: int in1Count, meta: Meta in1Meta} = readInputState(1);
+                require(in1Meta.inner.x == 8);
+                require(in1Meta.inner.tag == byte[_](0x3412));
+                require(in1Meta.x == 18);
+                require(in1Count == 99);
+
+                State {count: int parenCount, meta: Meta parenMeta} = (readInputState(1));
+                require(parenMeta.inner.x == 8);
+                require(parenMeta.inner.tag == byte[_](0x3412));
+                require(parenMeta.x == 18);
+                require(parenCount == 99);
+
+                check(readInputState(1));
+            }
+        }
+    "#;
+
+    let active_compiled = compile_contract(source, &[1.into(), vec![0x01u8, 0x02u8].into(), 5.into()], CompileOptions::default())
+        .expect("compile active succeeds");
+    let input1_compiled = compile_contract(source, &[8.into(), vec![0x34u8, 0x12u8].into(), 99.into()], CompileOptions::default())
+        .expect("compile input1 succeeds");
+
+    let input0 = test_input(0, dispatch_tag_sigscript(dispatch_tag_for(&active_compiled, "main")));
+    let input1 = test_input(1, sigscript_push_bytecode(&bytecode(&input1_compiled)));
+    let output = TransactionOutput {
+        value: 1000,
+        script_public_key: ScriptPublicKey::new(0, bytecode(&active_compiled).clone().into()),
+        covenant: None,
+    };
+    let tx = Transaction::new(1, vec![input0, input1], vec![output.clone()], 0, Default::default(), 0, vec![]);
+    let utxo0 = UtxoEntry::new(output.value, output.script_public_key.clone(), 0, tx.is_coinbase(), None);
+    let utxo1 = UtxoEntry::new(1000, ScriptPublicKey::new(0, vec![OpTrue].into()), 0, tx.is_coinbase(), None);
+
+    let result = execute_input(tx, vec![utxo0, utxo1], 0);
+    assert!(result.is_ok(), "readInputState with nested struct state fields failed at runtime: {}", result.unwrap_err());
+}
+
+#[test]
+fn read_input_state_with_template_nested_struct_rejects_wrong_template_hash() {
+    let target_source = r#"
+        contract A(int initX, byte[2] initTag) {
+            struct Inner {
+                int x;
+                byte[2] tag;
+            }
+
+            Inner inner = Inner { x: initX, tag: initTag };
+
+            entry noop() {
+                require(true);
+            }
+        }
+    "#;
+    let target_input_compiled = compile_contract(target_source, &[8.into(), vec![0x34u8, 0x12u8].into()], CompileOptions::default())
+        .expect("compile target succeeds");
+    let (template_prefix, template_suffix, mut template_hash) = compiled_template_parts_and_hash(&target_input_compiled);
+    template_hash[0] ^= 0x01;
+
+    let reader_source = format!(
+        r#"
+        contract Reader() {{
+            struct Inner {{
+                int x;
+                byte[2] tag;
+            }}
+            struct RemoteState {{
+                Inner inner;
+            }}
+
+            entry main() {{
+                RemoteState remote = readInputStateWithTemplate(
+                    1,
+                    {},
+                    {},
+                    byte[32](0x{})
+                );
+                require(remote.inner.x == 8);
+                require(remote.inner.tag == byte[_](0x3412));
+            }}
+        }}
+    "#,
+        template_prefix.len(),
+        template_suffix.len(),
+        template_hash.iter().map(|byte| format!("{byte:02x}")).collect::<String>(),
+    );
+
+    let result = run_read_input_state_with_template_case(&reader_source, &[], &target_input_compiled);
+    assert!(result.is_err(), "wrong template hash for nested struct target should fail at runtime");
+}
+
+#[test]
+fn read_input_state_with_template_rejects_dynamic_field_inside_nested_struct() {
+    let source = r#"
+        contract Reader() {
+            struct Inner {
+                byte[] payload;
+            }
+            struct RemoteState {
+                Inner inner;
+                int x;
+            }
+
+            entry main(int prefixLen, int suffixLen, byte[32] expectedTemplateHash) {
+                RemoteState remote = readInputStateWithTemplate(1, prefixLen, suffixLen, expectedTemplateHash);
+                require(remote.x > 0);
+            }
+        }
+    "#;
+
+    let err = compile_contract(source, &[], CompileOptions::default())
+        .expect_err("readInputStateWithTemplate should reject dynamic fields inside nested structs");
+    assert!(err.to_string().contains("does not support field type byte[]"), "unexpected error: {err}");
+}
+
+#[test]
 fn rejects_validate_output_state_with_incorrect_state_variable_type() {
     let source = r#"
         contract C(int initX, byte[2] initY) {
