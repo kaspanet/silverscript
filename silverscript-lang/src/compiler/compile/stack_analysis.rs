@@ -121,7 +121,20 @@ pub(super) fn validate_bytecode_stack_limits(
     for (name, bytecode) in compiled_entrypoints {
         let function = entrypoints.iter().find(|function| function.name == *name).expect("body has an entrypoint");
         let initial = Stack::new(checked_add(function.params.len(), state_fields)?, 0, &Location { function: name, offset: 0 })?;
-        analyze(&instructions(bytecode)?, name, initial)?;
+        let final_state = analyze(&instructions(bytecode)?, name, initial)?;
+        // Always-on invariant: every parked home must be dead by
+        // body end. A leak here is a home-plan bug, not a consensus issue
+        // (the engine clears the altstack between scripts), so it must fail
+        // the compile loudly.
+        if let Some(state) = final_state
+            && state.alt_len() != 0
+        {
+            return Err(CompilerError::BytecodeStackAnalysis {
+                function: name.clone(),
+                offset: bytecode.len(),
+                message: format!("alternate stack is not drained at body end ({} item(s) still parked)", state.alt_len()),
+            });
+        }
     }
 
     // Variable-size state initializers can emit expressions, not just one push
@@ -166,7 +179,9 @@ pub(super) fn validate_bytecode_stack_limits(
 /// `current = None` means this path cannot continue, for example after RETURN.
 /// Skip its ordinary opcodes, but still process IF/ELSE/ENDIF so another saved
 /// path can resume. When merging, only paths that can continue contribute a state.
-fn analyze(instructions: &[Instruction], function: &str, initial: Stack) -> Result<(), CompilerError> {
+/// Returns the final simulated stack of the continuing path, if any, so
+/// callers can assert body-end invariants (alt drainage).
+fn analyze(instructions: &[Instruction], function: &str, initial: Stack) -> Result<Option<Stack>, CompilerError> {
     let mut current = Some(initial);
     let mut branches: Vec<Branch> = Vec::new();
     for instruction in instructions {
@@ -205,7 +220,7 @@ fn analyze(instructions: &[Instruction], function: &str, initial: Stack) -> Resu
     if !branches.is_empty() {
         return Err(Location { function, offset: instructions.last().map_or(0, |i| i.offset) }.error("unterminated IF"));
     }
-    Ok(())
+    Ok(current)
 }
 
 /// Update the simulated main and alternate stacks for one opcode, assuming that
@@ -354,7 +369,7 @@ mod tests {
 
     fn check(script: &[u8], params: usize) -> Result<(), CompilerError> {
         let initial = Stack::new(checked_add(params, 1)?, 0, &Location { function: "test", offset: 0 })?;
-        analyze(&instructions(script)?, "test", initial)
+        analyze(&instructions(script)?, "test", initial).map(|_| ())
     }
 
     fn overflow(error: CompilerError) {
@@ -417,6 +432,24 @@ mod tests {
         body.push(OpDup);
         let error = validate_bytecode_stack_limits(&[("main".into(), body)], &[&contract.functions[0]], 0, &[]).unwrap_err();
         assert!(matches!(error, CompilerError::BytecodeStackTooLarge { offset: 244, actual: 245, maximum: 244, .. }), "{error}");
+    }
+
+    /// Every entrypoint body must drain the alternate
+    /// stack (all parked homes are dead by body end). An unbalanced body
+    /// that strands an item on the altstack is rejected.
+    #[test]
+    fn body_end_requires_drained_altstack() {
+        let contract = crate::ast::parse_contract_ast("contract Test() { entry main(int x) {} }").unwrap();
+        let error =
+            validate_bytecode_stack_limits(&[("main".into(), vec![OpToAltStack])], &[&contract.functions[0]], 0, &[]).unwrap_err();
+        assert!(
+            matches!(&error, CompilerError::BytecodeStackAnalysis { message, .. } if message.contains("alternate stack is not drained")),
+            "expected a body-end alt-drain error, got: {error}"
+        );
+
+        // The matching balanced pair must pass: park plus unpark drains.
+        validate_bytecode_stack_limits(&[("main".into(), vec![OpToAltStack, OpFromAltStack])], &[&contract.functions[0]], 0, &[])
+            .expect("balanced alt usage drains");
     }
 
     #[test]

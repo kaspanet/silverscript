@@ -185,7 +185,7 @@ struct VisibleScope<'i> {
 
 #[derive(Clone)]
 enum ScopeValueSource<'i> {
-    RuntimeSlot { from_top: i64 },
+    RuntimeSlot { from_top: i64, on_alt: bool },
     StructuredBinding { base_name: String, leaf_bindings: Vec<DebugLeafBinding> },
     Expr(Expr<'i>),
     Unavailable { message: String },
@@ -767,22 +767,32 @@ impl<'a, 'i> DebugSession<'a, 'i> {
             self.debug_info.params.iter().filter(|param| param.function == scope.context.function_name).collect();
         let source_param_count =
             self.function_param_counts.get(scope.context.function_name.as_str()).copied().unwrap_or(function_params.len());
+        // Alt-homed entry bindings leave the main stack at the
+        // layout gate, so only the stack-homed slots anchor the shift.
         let root_param_slot_count = function_params
             .iter()
             .map(|param| match &param.binding {
-                DebugParamBinding::SingleValue { .. } => 1usize,
-                DebugParamBinding::StructuredValue { leaf_bindings } => leaf_bindings.len(),
+                DebugParamBinding::SingleValue { on_alt, .. } => usize::from(!*on_alt),
+                DebugParamBinding::StructuredValue { leaf_bindings } => leaf_bindings
+                    .iter()
+                    .map(|leaf| usize::from(!leaf.stack_binding.as_ref().is_some_and(|binding| binding.on_alt)))
+                    .sum(),
             })
             .sum::<usize>();
         let root_param_shift = self.engine.stacks().dstack.len().saturating_sub(root_param_slot_count) as i64;
+        let alt_height = self.engine.stacks().astack.len() as i64;
 
         for (index, param) in function_params.into_iter().enumerate() {
             let origin = if index < source_param_count { VariableOrigin::Param } else { VariableOrigin::ContractField };
             match &param.binding {
-                DebugParamBinding::SingleValue { stack_index } => {
+                DebugParamBinding::SingleValue { stack_index, on_alt } => {
+                    // Alt-homed params park bottom-first at the gate, so the
+                    // recorded ordinal converts to a from-top index against
+                    // the live alternate-stack height.
+                    let from_top = if *on_alt { alt_height - 1 - *stack_index } else { *stack_index + root_param_shift };
                     bindings.entry(param.name.clone()).or_insert_with(|| ScopeBinding {
                         type_name: param.type_name.clone(),
-                        source: ScopeValueSource::RuntimeSlot { from_top: *stack_index + root_param_shift },
+                        source: ScopeValueSource::RuntimeSlot { from_top, on_alt: *on_alt },
                         origin,
                         hidden: false,
                     });
@@ -807,10 +817,11 @@ impl<'a, 'i> DebugSession<'a, 'i> {
                     });
                     for leaf in &leaf_bindings {
                         let leaf_name = flattened_struct_name(&param.name, &leaf.field_path);
-                        if let Some(DebugStackBinding { from_top, .. }) = leaf.stack_binding {
+                        if let Some(DebugStackBinding { from_top, on_alt, .. }) = leaf.stack_binding {
+                            let from_top = if on_alt { alt_height - 1 - from_top } else { from_top + root_param_shift };
                             bindings.entry(leaf_name).or_insert_with(|| ScopeBinding {
                                 type_name: leaf.type_name.clone(),
-                                source: ScopeValueSource::RuntimeSlot { from_top: from_top + root_param_shift },
+                                source: ScopeValueSource::RuntimeSlot { from_top, on_alt },
                                 origin,
                                 hidden: true,
                             });
@@ -859,9 +870,10 @@ impl<'a, 'i> DebugSession<'a, 'i> {
                     ScopeValueSource::StructuredBinding { base_name: name.clone(), leaf_bindings: leaf_bindings.clone() }
                 }
                 (Some(_), _) if is_structured_type_name(&update.type_name) => ScopeValueSource::Expr(update.expr.clone()),
-                (Some(_), Some(DebugStackBinding { from_top, stack_height })) => {
-                    ScopeValueSource::RuntimeSlot { from_top: shift_runtime_slot(*from_top, *stack_height, current_stack_len) }
-                }
+                (Some(_), Some(DebugStackBinding { from_top, stack_height, on_alt })) => ScopeValueSource::RuntimeSlot {
+                    from_top: shift_runtime_slot(*from_top, *stack_height, current_stack_len),
+                    on_alt: *on_alt,
+                },
                 (Some(_), None) => ScopeValueSource::Expr(update.expr.clone()),
                 (None, Some(_))
                     if is_inline_synthetic_name(name)
@@ -869,9 +881,10 @@ impl<'a, 'i> DebugSession<'a, 'i> {
                 {
                     ScopeValueSource::Expr(update.expr.clone())
                 }
-                (None, Some(DebugStackBinding { from_top, stack_height })) => {
-                    ScopeValueSource::RuntimeSlot { from_top: shift_runtime_slot(*from_top, *stack_height, current_stack_len) }
-                }
+                (None, Some(DebugStackBinding { from_top, stack_height, on_alt })) => ScopeValueSource::RuntimeSlot {
+                    from_top: shift_runtime_slot(*from_top, *stack_height, current_stack_len),
+                    on_alt: *on_alt,
+                },
                 (None, None) => ScopeValueSource::Expr(update.expr.clone()),
             };
             bindings
@@ -892,7 +905,7 @@ impl<'a, 'i> DebugSession<'a, 'i> {
                 && has_runtime_structured_leaf_bindings
             {
                 for leaf in leaf_bindings {
-                    let Some(DebugStackBinding { from_top, stack_height }) = leaf.stack_binding.as_ref() else {
+                    let Some(DebugStackBinding { from_top, stack_height, on_alt }) = leaf.stack_binding.as_ref() else {
                         continue;
                     };
                     let leaf_name = flattened_struct_name(name, &leaf.field_path);
@@ -902,6 +915,7 @@ impl<'a, 'i> DebugSession<'a, 'i> {
                             type_name: leaf.type_name.clone(),
                             source: ScopeValueSource::RuntimeSlot {
                                 from_top: shift_runtime_slot(*from_top, *stack_height, current_stack_len),
+                                on_alt: *on_alt,
                             },
                             origin: VariableOrigin::Local,
                             hidden: true,
@@ -1619,7 +1633,7 @@ impl<'a, 'i> DebugSession<'a, 'i> {
             return Ok(value);
         }
         match &binding.source {
-            ScopeValueSource::RuntimeSlot { from_top } => self.read_stack_value(*from_top, &binding.type_name),
+            ScopeValueSource::RuntimeSlot { from_top, on_alt } => self.read_slot_value(*on_alt, *from_top, &binding.type_name),
             ScopeValueSource::StructuredBinding { base_name, leaf_bindings } => {
                 self.read_structured_binding_value(scope_state, base_name, &binding.type_name, leaf_bindings)
             }
@@ -1676,10 +1690,14 @@ impl<'a, 'i> DebugSession<'a, 'i> {
                 parse_type_ref(&binding.type_name).map_err(|err| format!("invalid debug type '{}': {err}", binding.type_name))?,
             );
             match &binding.source {
-                ScopeValueSource::RuntimeSlot { from_top } => {
+                ScopeValueSource::RuntimeSlot { from_top, on_alt } => {
                     shadow_by_name.insert(
                         name.clone(),
-                        ShadowBindingValue { name: name.clone(), stack_index: *from_top, value: self.read_stack_at_index(*from_top)? },
+                        ShadowBindingValue {
+                            name: name.clone(),
+                            stack_index: *from_top,
+                            value: self.read_slot_at_index(*on_alt, *from_top)?,
+                        },
                     );
                 }
                 ScopeValueSource::StructuredBinding { .. } => {}
@@ -1746,8 +1764,26 @@ impl<'a, 'i> DebugSession<'a, 'i> {
         Ok(stack.get(stack_index).cloned().unwrap_or_default().to_vec())
     }
 
-    fn read_stack_value(&self, index: i64, type_name: &str) -> Result<DebugValue, String> {
-        let bytes = self.read_stack_at_index(index)?;
+    /// Reads one runtime slot; alt-homed bindings live on the
+    /// alternate stack, so their debugger snapshots index the astack.
+    fn read_slot_at_index(&self, on_alt: bool, index: i64) -> Result<Vec<u8>, String> {
+        if !on_alt {
+            return self.read_stack_at_index(index);
+        }
+        if index < 0 {
+            return Err("negative stack index".to_string());
+        }
+        let stacks = self.engine.stacks();
+        let stack = stacks.astack;
+        let idx = index as usize;
+        if idx >= stack.len() {
+            return Err("alt stack index out of range".to_string());
+        }
+        Ok(stack.get(stack.len() - 1 - idx).cloned().unwrap_or_default().to_vec())
+    }
+
+    fn read_slot_value(&self, on_alt: bool, index: i64, type_name: &str) -> Result<DebugValue, String> {
+        let bytes = self.read_slot_at_index(on_alt, index)?;
         decode_value_by_type(type_name, bytes)
     }
 
@@ -1807,7 +1843,7 @@ impl<'a, 'i> DebugSession<'a, 'i> {
         visiting: &mut HashSet<String>,
     ) -> Option<DebugValue> {
         match &binding.source {
-            ScopeValueSource::RuntimeSlot { from_top } => self.read_stack_value(*from_top, &binding.type_name).ok(),
+            ScopeValueSource::RuntimeSlot { from_top, on_alt } => self.read_slot_value(*on_alt, *from_top, &binding.type_name).ok(),
             ScopeValueSource::StructuredBinding { base_name, leaf_bindings } => {
                 self.read_structured_binding_value(scope_state, base_name, &binding.type_name, leaf_bindings).ok()
             }
@@ -2426,7 +2462,7 @@ mod tests {
         DebugParamMapping {
             name: name.to_string(),
             type_name: type_name.to_string(),
-            binding: DebugParamBinding::SingleValue { stack_index },
+            binding: DebugParamBinding::SingleValue { stack_index, on_alt: false },
             function: "f".to_string(),
         }
     }
@@ -2805,7 +2841,7 @@ mod tests {
                     variable_updates: vec![DebugVariableUpdate {
                         name: "x".to_string(),
                         type_name: "int".to_string(),
-                        stack_binding: Some(DebugStackBinding { from_top: 0, stack_height: None }),
+                        stack_binding: Some(DebugStackBinding { from_top: 0, stack_height: None, on_alt: false }),
                         expr: Expr::identifier("missing"),
                         structured_leaf_bindings: None,
                     }],
@@ -2855,7 +2891,7 @@ mod tests {
                     variable_updates: vec![DebugVariableUpdate {
                         name: "x".to_string(),
                         type_name: "int".to_string(),
-                        stack_binding: Some(DebugStackBinding { from_top: 0, stack_height: None }),
+                        stack_binding: Some(DebugStackBinding { from_top: 0, stack_height: None, on_alt: false }),
                         expr: Expr::identifier("missing"),
                         structured_leaf_bindings: None,
                     }],
@@ -2915,12 +2951,12 @@ mod tests {
                     DebugLeafBinding {
                         field_path: vec!["amount".to_string()],
                         type_name: "int".to_string(),
-                        stack_binding: Some(DebugStackBinding { from_top: 1, stack_height: None }),
+                        stack_binding: Some(DebugStackBinding { from_top: 1, stack_height: None, on_alt: false }),
                     },
                     DebugLeafBinding {
                         field_path: vec!["code".to_string()],
                         type_name: "byte[2]".to_string(),
-                        stack_binding: Some(DebugStackBinding { from_top: 0, stack_height: None }),
+                        stack_binding: Some(DebugStackBinding { from_top: 0, stack_height: None, on_alt: false }),
                     },
                 ],
             )],
@@ -2948,7 +2984,7 @@ mod tests {
                     vec![DebugLeafBinding {
                         field_path: vec!["amount".to_string()],
                         type_name: "int".to_string(),
-                        stack_binding: Some(DebugStackBinding { from_top: 0, stack_height: None }),
+                        stack_binding: Some(DebugStackBinding { from_top: 0, stack_height: None, on_alt: false }),
                     }],
                 ),
                 structured_param(
@@ -2957,7 +2993,7 @@ mod tests {
                     vec![DebugLeafBinding {
                         field_path: vec!["amount".to_string()],
                         type_name: "int[]".to_string(),
-                        stack_binding: Some(DebugStackBinding { from_top: 1, stack_height: None }),
+                        stack_binding: Some(DebugStackBinding { from_top: 1, stack_height: None, on_alt: false }),
                     }],
                 ),
             ],
