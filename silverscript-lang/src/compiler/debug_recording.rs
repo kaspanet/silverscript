@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use crate::ast::{
     ContractAst, ContractFieldAst, Expr, ExprKind, FunctionAst, ParamAst, StateFieldExpr, Statement, StructBindingAst, TypeRef,
@@ -292,6 +292,7 @@ impl<'i> DebugRecorder<'i> {
         function: &FunctionAst<'i>,
         contract_fields: &[ContractFieldAst<'i>],
         structs: &StructRegistry,
+        alt_entry_parks: &[String],
     ) -> Result<(), CompilerError> {
         let Some(active) = self.active.as_mut() else {
             return Ok(());
@@ -312,6 +313,7 @@ impl<'i> DebugRecorder<'i> {
                 active.source_params_by_function.get(&function.name).map(Vec::as_slice),
                 contract_fields,
                 structs,
+                alt_entry_parks,
             )?,
             steps: Vec::new(),
             next_step_sequence: 0,
@@ -730,9 +732,7 @@ fn build_runtime_debug_update<'i>(
         return Some(update);
     }
     let type_name = after_types.get(lowered_name)?.type_name();
-    let stack_binding = after_stack_bindings
-        .depth(lowered_name)
-        .map(|from_top| crate::debug_info::DebugStackBinding { from_top, stack_height: Some(after_stack_bindings.len()) });
+    let stack_binding = debug_stack_binding_for(after_stack_bindings, lowered_name);
     if let Some(spec) = recorder
         .active
         .as_ref()
@@ -760,6 +760,20 @@ fn build_runtime_debug_update<'i>(
     })
 }
 
+/// Snapshot of one binding's runtime slot. Alt-homed bindings
+/// live on the alternate stack at a stable depth, so they record an
+/// unshifted alt position instead of a main-stack depth.
+fn debug_stack_binding_for(after_stack_bindings: &StackBindings, name: &str) -> Option<DebugStackBinding> {
+    if let Some(from_top) = after_stack_bindings.alt_position(name) {
+        return Some(DebugStackBinding { from_top, stack_height: None, on_alt: true });
+    }
+    after_stack_bindings.depth(name).map(|from_top| DebugStackBinding {
+        from_top,
+        stack_height: Some(after_stack_bindings.len()),
+        on_alt: false,
+    })
+}
+
 fn build_structured_root_debug_update<'i>(
     recorder: &DebugRecorder<'i>,
     lowered_base_name: &str,
@@ -775,9 +789,7 @@ fn build_structured_root_debug_update<'i>(
         .map(|(leaf_name, spec)| DebugLeafBinding {
             field_path: spec.field_path.clone(),
             type_name: spec.leaf_type_name.clone(),
-            stack_binding: after_stack_bindings
-                .depth(leaf_name)
-                .map(|from_top| DebugStackBinding { from_top, stack_height: Some(after_stack_bindings.len()) }),
+            stack_binding: debug_stack_binding_for(after_stack_bindings, leaf_name),
         })
         .collect::<Vec<_>>();
 
@@ -1237,7 +1249,31 @@ fn build_param_mappings<'i>(
     source_params: Option<&[ParamAst<'i>]>,
     contract_fields: &[ContractFieldAst<'i>],
     structs: &StructRegistry,
+    alt_entry_parks: &[String],
 ) -> Result<Vec<DebugParamMapping>, CompilerError> {
+    // Entry bindings parked at the gate record their park ordinal
+    // (bottom index on the alternate stack) instead of a main-stack index.
+    // Struct lowering mangles leaf parameter names, so the per-leaf ordinals
+    // are taken positionally from the lowered `function.params`, which
+    // flatten in the same order as this walk. Contract fields keep their
+    // names through lowering and match directly.
+    let lowered_param_ordinals =
+        function.params.iter().map(|param| alt_entry_parks.iter().position(|parked| *parked == param.name)).collect::<VecDeque<_>>();
+    let mut lowered_cursor = 0usize;
+    let mut next_param_ordinal = |direct_name: Option<&str>| -> Option<usize> {
+        // Every walked slot consumes exactly one lowered parameter slot,
+        // matched directly or positionally, so later consumers never read a
+        // shifted slot (a direct-name hit must advance the cursor too).
+        let positional = lowered_param_ordinals.get(lowered_cursor).copied().flatten();
+        lowered_cursor += 1;
+        if let Some(name) = direct_name
+            && let Some(ordinal) = alt_entry_parks.iter().position(|parked| *parked == name)
+        {
+            return Some(ordinal);
+        }
+        positional
+    };
+    let field_ordinal = |name: &str| alt_entry_parks.iter().position(|parked| parked == name);
     let field_count = contract_fields.len();
     let params_source = source_params.unwrap_or(&function.params);
     let mut param_specs = Vec::with_capacity(params_source.len());
@@ -1267,17 +1303,32 @@ fn build_param_mappings<'i>(
         stack_index
     };
 
+    // Two passes: slots are built with their pre-park static indices, then
+    // every stack-homed slot is shifted down by the parks that initially sat
+    // above it (a park removes its slot from the main stack permanently).
     let mut params = Vec::with_capacity(params_source.len() + contract_fields.len());
+    let mut parked_static_indices = Vec::new();
     for (param, spec) in params_source.iter().zip(param_specs) {
         let binding = match spec {
-            ParamBindingSpec::Scalar => DebugParamBinding::SingleValue { stack_index: next_stack_index() },
+            ParamBindingSpec::Scalar => match next_param_ordinal(Some(&param.name)) {
+                Some(ordinal) => {
+                    parked_static_indices.push(next_stack_index());
+                    DebugParamBinding::SingleValue { stack_index: ordinal as i64, on_alt: true }
+                }
+                None => DebugParamBinding::SingleValue { stack_index: next_stack_index(), on_alt: false },
+            },
             ParamBindingSpec::Structured(leaf_specs) => DebugParamBinding::StructuredValue {
                 leaf_bindings: leaf_specs
                     .into_iter()
-                    .map(|(field_path, type_name)| DebugLeafBinding {
-                        field_path,
-                        type_name,
-                        stack_binding: Some(DebugStackBinding { from_top: next_stack_index(), stack_height: None }),
+                    .map(|(field_path, type_name)| {
+                        let stack_binding = match next_param_ordinal(None) {
+                            Some(ordinal) => {
+                                parked_static_indices.push(next_stack_index());
+                                DebugStackBinding { from_top: ordinal as i64, stack_height: None, on_alt: true }
+                            }
+                            None => DebugStackBinding { from_top: next_stack_index(), stack_height: None, on_alt: false },
+                        };
+                        DebugLeafBinding { field_path, type_name, stack_binding: Some(stack_binding) }
                     })
                     .collect(),
             },
@@ -1291,12 +1342,37 @@ fn build_param_mappings<'i>(
     }
 
     for (index, field) in contract_fields.iter().enumerate() {
+        let static_index = (field_count - 1 - index) as i64;
+        let binding = match field_ordinal(&field.name) {
+            Some(ordinal) => {
+                parked_static_indices.push(static_index);
+                DebugParamBinding::SingleValue { stack_index: ordinal as i64, on_alt: true }
+            }
+            None => DebugParamBinding::SingleValue { stack_index: static_index, on_alt: false },
+        };
         params.push(DebugParamMapping {
             name: field.name.clone(),
             type_name: field.type_ref.type_name(),
-            binding: DebugParamBinding::SingleValue { stack_index: (field_count - 1 - index) as i64 },
+            binding,
             function: function.name.clone(),
         });
+    }
+
+    let parks_above = |static_index: i64| parked_static_indices.iter().filter(|parked| **parked < static_index).count() as i64;
+    for param in &mut params {
+        match &mut param.binding {
+            DebugParamBinding::SingleValue { stack_index, on_alt } if !*on_alt => {
+                *stack_index -= parks_above(*stack_index);
+            }
+            DebugParamBinding::StructuredValue { leaf_bindings } => {
+                for leaf in leaf_bindings {
+                    if let Some(DebugStackBinding { from_top, on_alt: false, .. }) = &mut leaf.stack_binding {
+                        *from_top -= parks_above(*from_top);
+                    }
+                }
+            }
+            _ => {}
+        }
     }
 
     Ok(params)
@@ -1384,7 +1460,7 @@ mod tests {
             DebugRecorder::new(CompileOptions { record_debug_infos: true, ..Default::default() }, &contract).expect("recorder");
         let structs = build_struct_registry(&contract).expect("structs");
         recorder.record_contract_scope(&contract, &[], &structs).expect("record contract scope");
-        recorder.begin_entrypoint(function, &contract.fields, &structs).expect("begin entrypoint");
+        recorder.begin_entrypoint(function, &contract.fields, &structs, &[]).expect("begin entrypoint");
 
         let active = recorder.active.as_ref().expect("active recorder");
         let entrypoint = active.entrypoints.first().expect("staged entrypoint");
@@ -1414,7 +1490,7 @@ mod tests {
             DebugRecorder::new(CompileOptions { record_debug_infos: true, ..Default::default() }, &contract).expect("recorder");
         let structs = build_struct_registry(&contract).expect("structs");
         recorder.record_contract_scope(&contract, &[], &structs).expect("record contract scope");
-        recorder.begin_entrypoint(function, &contract.fields, &structs).expect("begin entrypoint");
+        recorder.begin_entrypoint(function, &contract.fields, &structs, &[]).expect("begin entrypoint");
         recorder.finish_entrypoint(12);
 
         let structs = build_struct_registry(&contract).expect("structs");

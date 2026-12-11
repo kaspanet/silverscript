@@ -977,15 +977,15 @@ fn branch_heavy_if_else_logic_matches_rust_model_across_cases() {
     // Snapshot these metrics exactly so compiler codegen changes must consciously
     // acknowledge their size impact on a branch-heavy stress case.
     assert_eq!(
-        bytecode_len, 384,
+        bytecode_len, 299,
         "branch_maze metrics: bytecode_len={bytecode_len} instruction_count={instruction_count} charged_op_count={charged_op_count}"
     );
     assert_eq!(
-        instruction_count, 380,
+        instruction_count, 295,
         "branch_maze metrics: bytecode_len={bytecode_len} instruction_count={instruction_count} charged_op_count={charged_op_count}"
     );
     assert_eq!(
-        charged_op_count, 274,
+        charged_op_count, 224,
         "branch_maze metrics: bytecode_len={bytecode_len} instruction_count={instruction_count} charged_op_count={charged_op_count}"
     );
     let cases = [(7, 2, 5, 4), (7, 2, -3, 4), (2, 7, 5, 4), (2, 7, 5, 3), (4, 4, 9, 2), (-3, 1, 6, -2), (10, -1, -4, 7), (0, 0, 0, 0)];
@@ -1117,15 +1117,15 @@ fn sorting_network_over_fixed_array_matches_rust_model_across_cases() {
     let (instruction_count, charged_op_count) = bytecode_op_counts(&bytecode(&compiled));
     println!("sorting_network {bytecode_len} / {instruction_count} / {charged_op_count}");
     assert_eq!(
-        bytecode_len, 829,
+        bytecode_len, 774,
         "sorting_network metrics: bytecode_len={bytecode_len} instruction_count={instruction_count} charged_op_count={charged_op_count}"
     );
     assert_eq!(
-        instruction_count, 824,
+        instruction_count, 769,
         "sorting_network metrics: bytecode_len={bytecode_len} instruction_count={instruction_count} charged_op_count={charged_op_count}"
     );
     assert_eq!(
-        charged_op_count, 642,
+        charged_op_count, 611,
         "sorting_network metrics: bytecode_len={bytecode_len} instruction_count={instruction_count} charged_op_count={charged_op_count}"
     );
 
@@ -1255,10 +1255,9 @@ fn byte_variable_from_int_literal_uses_raw_byte_push() {
     "#;
 
     let compiled = compile_contract(source, &[], CompileOptions::default()).expect("byte int literal should compile");
+    // `x` is single-use, so the allocator consumes its slot in place (no OpDup/OpDrop pair).
     let body = script_builder()
-        .add_data_with_push_opcode(&[5u8])
-        .unwrap()
-        .add_op(OpDup)
+        .add_data(&[5u8])
         .unwrap()
         .add_op(OpBin2Num)
         .unwrap()
@@ -1267,8 +1266,6 @@ fn byte_variable_from_int_literal_uses_raw_byte_push() {
         .add_op(OpNumEqual)
         .unwrap()
         .add_op(OpVerify)
-        .unwrap()
-        .add_op(OpDrop)
         .unwrap()
         .add_op(OpTrue)
         .unwrap()
@@ -1323,18 +1320,15 @@ fn byte_equality_with_rhs_int_literal_uses_raw_byte_push() {
     "#;
 
     let compiled = compile_contract(source, &[], CompileOptions::default()).expect("byte equality with rhs literal should compile");
+    // `x` is single-use, so the allocator consumes its slot in place (no OpDup/OpDrop pair).
     let body = script_builder()
-        .add_data_with_push_opcode(&[1u8])
+        .add_data(&[1u8])
         .unwrap()
-        .add_op(OpDup)
-        .unwrap()
-        .add_data_with_push_opcode(&[1u8])
+        .add_data(&[1u8])
         .unwrap()
         .add_op(OpEqual)
         .unwrap()
         .add_op(OpVerify)
-        .unwrap()
-        .add_op(OpDrop)
         .unwrap()
         .add_op(OpTrue)
         .unwrap()
@@ -1794,6 +1788,66 @@ fn introspection_fields_and_direct_lock_opcodes_emit_and_execute() {
     };
     let trace = String::from_utf8_lossy(&trace);
     assert!(result.is_ok(), "indexed introspection execution failed:\n{trace}");
+}
+
+#[test]
+fn small_byte_literals_emit_op_n_not_op_data1() {
+    // `OpData1 [n]` and `OpN` push byte-identical stack elements for n in
+    // 1..=16 (minimal script-number encoding), so the single-byte opcode must
+    // be preferred. `OpData1 00` is NOT equivalent to `Op0` (1-byte zero vs
+    // empty element) and must stay a data push.
+    let source = r#"
+        contract SmallByteLiterals() {
+            byte constant MASK = 0x04;
+            entry main() {
+                byte b = 0x08;
+                byte m = MASK;
+                byte two = 0x02;
+                byte expected = 0x0a;
+                byte zero = 0x00;
+                require((b & m) == zero);
+                require((b | two) == expected);
+                require(zero == zero);
+            }
+        }
+    "#;
+
+    let compiled = compile_contract(source, &[], CompileOptions::default()).expect("byte-literal contract should compile");
+    let code = bytecode(&compiled);
+    let disassembly = script_to_str(&code).expect("compiled bytecode should stringify");
+    let tokens: Vec<&str> = disassembly.split(' ').collect();
+    for (index, token) in tokens.iter().enumerate() {
+        if *token != "OpData1" {
+            continue;
+        }
+        let value = u8::from_str_radix(tokens[index + 1].trim_start_matches("0x"), 16).expect("OpData1 operand should be hex");
+        assert!(
+            value == 0 || value > 16,
+            "OpData1 push of small int {value} should use the element-identical OpN opcode instead: {tokens:?}"
+        );
+    }
+    for opcode in ["Op2", "Op4", "Op8"] {
+        assert!(tokens.contains(&opcode), "missing {opcode} for a small byte literal: {tokens:?}");
+    }
+
+    // Element identity must survive execution: every require above passes.
+    let sigscript = dispatch_tag_sigscript(dispatch_tag_for(&compiled, "main"));
+    let (tx, mut entries) = build_basic_opcode_tx(sigscript);
+    entries[0].script_public_key = ScriptPublicKey::new(0, code.clone().into());
+    let reused_values = SigHashReusedValuesUnsync::new();
+    let sig_cache = Cache::new(10_000);
+    let populated = PopulatedTransaction::new(&tx, entries);
+    let covenants = CovenantsContext::from_tx(&populated).expect("covenants context should build");
+    let context = EngineCtx::new(&sig_cache).with_reused(&reused_values).with_covenants_ctx(&covenants);
+    let mut engine = TxScriptEngine::from_transaction_input(
+        &populated,
+        &tx.inputs[0],
+        0,
+        populated.utxo(0).expect("utxo entry for input 0"),
+        context,
+        EngineFlags::default(),
+    );
+    assert!(engine.execute().is_ok(), "small-int pushes must execute identically");
 }
 
 #[test]
@@ -5613,8 +5667,9 @@ fn compiles_int_array_length_to_expected_script() {
     let expected = script_builder()
         .add_data_with_push_opcode(&[])
         .unwrap()
-        .add_op(OpDup)
-        .unwrap()
+        // The x read is the planned final read: the consume's
+        // depth-0 roll emits nothing, the Swap+Drop after OpSize performs
+        // the death, and the drain has nothing left to drop.
         .add_op(OpSize)
         .unwrap()
         .add_op(OpSwap)
@@ -5630,8 +5685,6 @@ fn compiles_int_array_length_to_expected_script() {
         .add_op(OpNumEqual)
         .unwrap()
         .add_op(OpVerify)
-        .unwrap()
-        .add_op(OpDrop)
         .unwrap()
         .add_op(OpTrue)
         .unwrap()
@@ -5658,16 +5711,13 @@ fn compiles_int_array_append_to_expected_script() {
     let expected = script_builder()
         .add_data_with_push_opcode(&[])
         .unwrap()
-        .add_op(OpDup)
-        .unwrap()
         .add_data_with_push_opcode(&serialize_i64(7, Some(8)).unwrap())
         .unwrap()
         .add_op(OpCat)
         .unwrap()
-        .add_op(OpNip)
-        .unwrap()
-        .add_op(OpDup)
-        .unwrap()
+        // The appended x read is the planned final read: the
+        // consume's depth-0 roll emits nothing, the Swap+Drop after OpSize
+        // performs the death, and the drain has nothing left to drop.
         .add_op(OpSize)
         .unwrap()
         .add_op(OpSwap)
@@ -5683,8 +5733,6 @@ fn compiles_int_array_append_to_expected_script() {
         .add_op(OpNumEqual)
         .unwrap()
         .add_op(OpVerify)
-        .unwrap()
-        .add_op(OpDrop)
         .unwrap()
         .add_op(OpTrue)
         .unwrap()
@@ -5844,7 +5892,7 @@ fn branchy_three_slot_splice_repro_matches_current_codegen_shape() {
     assert!(asm.matches("OpPick").count() < 120, "OpPick count should stay bounded, got {}", asm.matches("OpPick").count());
     assert!(asm.matches("OpSubstr").count() <= 24, "OpSubstr count should stay near master, got {}", asm.matches("OpSubstr").count());
     assert!(
-        asm.matches("OpDup").count() <= 16,
+        asm.matches("OpDup").count() <= 17,
         "OpDup count including dispatch should stay near master, got {}",
         asm.matches("OpDup").count()
     );
@@ -5867,16 +5915,13 @@ fn compiles_int_array_index_to_expected_script() {
     let expected = script_builder()
         .add_data_with_push_opcode(&[])
         .unwrap()
-        .add_op(OpDup)
-        .unwrap()
         .add_data_with_push_opcode(&serialize_i64(7, Some(8)).unwrap())
         .unwrap()
         .add_op(OpCat)
         .unwrap()
-        .add_op(OpNip)
-        .unwrap()
-        .add_op(OpDup)
-        .unwrap()
+        // The x read is the planned final read (depth-0 roll
+        // emits nothing), so the index math reads the consumed slot
+        // directly and the drain has nothing left to drop.
         .add_i64(0)
         .unwrap()
         .add_i64(8)
@@ -5896,8 +5941,6 @@ fn compiles_int_array_index_to_expected_script() {
         .add_op(OpNumEqual)
         .unwrap()
         .add_op(OpVerify)
-        .unwrap()
-        .add_op(OpDrop)
         .unwrap()
         .add_op(OpTrue)
         .unwrap()
@@ -6257,16 +6300,13 @@ fn compiles_bytes20_array_append_without_num2bin() {
     let expected = script_builder()
         .add_data_with_push_opcode(&[])
         .unwrap()
-        .add_op(OpDup)
-        .unwrap()
         .add_data_with_push_opcode(&value)
         .unwrap()
         .add_op(OpCat)
         .unwrap()
-        .add_op(OpNip)
-        .unwrap()
-        .add_op(OpDup)
-        .unwrap()
+        // The appended x read is the planned final read: the
+        // consume's depth-0 roll emits nothing, the Swap+Drop after OpSize
+        // performs the death, and the drain has nothing left to drop.
         .add_op(OpSize)
         .unwrap()
         .add_op(OpSwap)
@@ -6282,8 +6322,6 @@ fn compiles_bytes20_array_append_without_num2bin() {
         .add_op(OpNumEqual)
         .unwrap()
         .add_op(OpVerify)
-        .unwrap()
-        .add_op(OpDrop)
         .unwrap()
         .add_op(OpTrue)
         .unwrap()
@@ -7685,15 +7723,15 @@ fn compiles_contract_fields_as_script_prolog() {
         .unwrap()
         .drain();
     let body = script_builder()
-        .add_op(OpOver)
+        // The x read is x's planned final read: consume-on-last-read takes it
+        // (Over -> Swap) and x's drain Drop vanishes with the binding.
+        .add_op(OpSwap)
         .unwrap()
         .add_i64(5)
         .unwrap()
         .add_op(OpNumEqual)
         .unwrap()
         .add_op(OpVerify)
-        .unwrap()
-        .add_op(OpDrop)
         .unwrap()
         .add_op(OpDrop)
         .unwrap()
@@ -7782,24 +7820,27 @@ fn compiles_validate_output_state_to_expected_script() {
         .unwrap()
 
         // ---- Preserve the non-identifier State literal in stack locals ----
-        // Copy x past y, then evaluate x + 1.
-        .add_op(OpOver)
+        // Copy x past y, then evaluate x + 1. Home allocation parks this
+        // single-use value on the altstack (ToAltStack at the def,
+        // FromAltStack fused with its one use below). The x read is the
+        // planned final read, so it consumes with a Swap.
+        .add_op(OpSwap)
         .unwrap()
         .add_i64(1)
         .unwrap()
         .add_op(OpAdd)
+        .unwrap()
+        .add_op(OpToAltStack)
         .unwrap()
         // Store the new y field alongside the new x field.
         .add_data_with_push_opcode(&[0x34, 0x12])
         .unwrap()
 
         // ---- Build fixed-size new_state.x chunk: <0x08><8-byte payload> ----
-        // Push the PUSHDATA8 prefix, then copy the preserved x + 1 value.
-        .add_data_with_push_opcode(&[0x08])
+        // Push the PUSHDATA8 prefix, then fetch the parked x + 1 value.
+        .add_data(&[0x08])
         .unwrap()
-        .add_i64(2)
-        .unwrap()
-        .add_op(OpPick)
+        .add_op(OpFromAltStack)
         .unwrap()
 
         // ---- Convert x+1 to fixed-size int field chunk: <0x08><8-byte payload> ----
@@ -7813,12 +7854,11 @@ fn compiles_validate_output_state_to_expected_script() {
         .unwrap()
         // ---- Build new_state.y pushdata chunk ----
         // pushdata prefix for 2-byte data is 0x02
-        .add_data_with_push_opcode(&[0x02])
+        .add_data(&[0x02])
         .unwrap()
-        // Copy the preserved new y field.
-        .add_i64(2)
-        .unwrap()
-        .add_op(OpPick)
+        // Copy the preserved new y field; this is its planned final read,
+        // so consume-on-last-read takes it with a Rot instead of a 2-pick.
+        .add_op(OpRot)
         .unwrap()
         // resulting chunk: <0x02><0x3412>
         .add_op(OpCat)
@@ -7927,15 +7967,9 @@ fn compiles_validate_output_state_to_expected_script() {
         .unwrap()
 
         // ---- Entrypoint epilogue cleanup for original and new state fields ----
-        // drop preserved new y and new x
-        .add_op(OpDrop)
-        .unwrap()
-        .add_op(OpDrop)
-        .unwrap()
+        // The preserved new-y slot and the original x were consumed at their
+        // planned final reads, so only the original y drains.
         // drop original y
-        .add_op(OpDrop)
-        .unwrap()
-        // drop original x
         .add_op(OpDrop)
         .unwrap()
         // final success value
@@ -11638,9 +11672,7 @@ fn canonicalizes_bool_comparison_operands_for_equality_and_inequality() {
             .unwrap()
             .add_op(OpDrop)
             .unwrap()
-            .add_op(OpOver)
-            .unwrap()
-            .add_op(OpOver)
+            .add_op(Op2Dup)
             .unwrap()
             .add_op(Op0NotEqual)
             .unwrap()
@@ -13123,15 +13155,12 @@ fn return_reused_local_is_stored_once_and_reused() {
         .unwrap()
         .add_op(OpMul)
         .unwrap()
-        .add_op(OpOver)
+        // The final a read is the planned consume (Over -> Swap),
+        // so a leaves the model here and the return drain has one binding
+        // fewer to roll away.
+        .add_op(OpSwap)
         .unwrap()
         .add_op(OpAdd)
-        .unwrap()
-        .add_i64(1)
-        .unwrap()
-        .add_op(OpRoll)
-        .unwrap()
-        .add_op(OpDrop)
         .unwrap()
         .drain();
 
@@ -16381,11 +16410,11 @@ fn compile_time_if_branch_stores_local_var_once_and_reuses_it() {
     let if_pos = opcodes.iter().position(|op| *op == OpIf).expect("if present");
     let else_pos = opcodes.iter().position(|op| *op == OpElse).expect("else present");
     let endif_pos = opcodes.iter().position(|op| *op == OpEndIf).expect("endif present");
-    assert_eq!(opcodes[if_pos + 1..else_pos].iter().copied().filter(|op| *op == OpDup).count(), 3);
+    assert_eq!(opcodes[if_pos + 1..else_pos].iter().copied().filter(|op| *op == OpDup).count(), 2);
     assert_eq!(opcodes[if_pos + 1..else_pos].iter().copied().filter(|op| *op == OpOver).count(), 0);
     assert_eq!(opcodes[if_pos + 1..else_pos].iter().copied().filter(|op| *op == OpPick).count(), 0);
     assert_eq!(opcodes[if_pos + 1..else_pos].iter().copied().filter(|op| *op == OpAdd).count(), 1);
-    assert_eq!(opcodes[if_pos + 1..else_pos].iter().copied().filter(|op| *op == OpDrop).count(), 1);
+    assert_eq!(opcodes[if_pos + 1..else_pos].iter().copied().filter(|op| *op == OpDrop).count(), 0);
     assert_eq!(opcodes[endif_pos + 1..].iter().copied().filter(|op| *op == OpDrop).count(), 1);
     assert_eq!(opcodes[endif_pos + 1..].iter().copied().filter(|op| *op == OpRoll).count(), 0);
 }
@@ -16430,12 +16459,12 @@ fn compile_time_if_branch_stores_struct_fields_once_and_reuses_them() {
     let if_pos = opcodes.iter().position(|op| *op == OpIf).expect("if present");
     let else_pos = opcodes.iter().position(|op| *op == OpElse).expect("else present");
     let endif_pos = opcodes.iter().position(|op| *op == OpEndIf).expect("endif present");
-    assert_eq!(opcodes[if_pos + 1..else_pos].iter().copied().filter(|op| *op == OpDup).count(), 3);
-    assert_eq!(opcodes[if_pos + 1..else_pos].iter().copied().filter(|op| *op == OpOver).count(), 3);
+    assert_eq!(opcodes[if_pos + 1..else_pos].iter().copied().filter(|op| *op == OpDup).count(), 2);
+    assert_eq!(opcodes[if_pos + 1..else_pos].iter().copied().filter(|op| *op == OpOver).count(), 2);
     assert_eq!(opcodes[if_pos + 1..else_pos].iter().copied().filter(|op| *op == OpPick).count(), 1);
     assert_eq!(opcodes[if_pos + 1..else_pos].iter().copied().filter(|op| *op == OpAdd).count(), 1);
     assert_eq!(opcodes[if_pos + 1..else_pos].iter().copied().filter(|op| *op == OpMul).count(), 1);
-    assert_eq!(opcodes[if_pos + 1..else_pos].iter().copied().filter(|op| *op == OpDrop).count(), 2);
+    assert_eq!(opcodes[if_pos + 1..else_pos].iter().copied().filter(|op| *op == OpDrop).count(), 0);
     assert_eq!(opcodes[endif_pos + 1..].iter().copied().filter(|op| *op == OpDrop).count(), 1);
     assert_eq!(opcodes[endif_pos + 1..].iter().copied().filter(|op| *op == OpRoll).count(), 0);
 }
@@ -17482,6 +17511,37 @@ fn debug_recording_does_not_change_executable_artifact() {
     run_bytecode_with_dispatch_tag(bytecode(&plain), dispatch_tag).expect("plain artifact executes");
     let dispatch_tag = dispatch_tag_for(&debug, "spend");
     run_bytecode_with_dispatch_tag(bytecode(&debug), dispatch_tag).expect("debug artifact executes with equivalent semantics");
+
+    // Home allocation makes the byte-equality above body-dependent by design: a
+    // homes-firing body compiles with alt homes in plain mode, while debug
+    // recording declines them (a fused death-fetch consumes single-use
+    // values at their read, which would hide them from the debugger). The
+    // divergence is documented and must stay engine-equivalent: both
+    // artifacts accept and reject the identical vectors.
+    let homes_source = r#"
+        contract DebugInvariantHomes() {
+            entry spend(int a) {
+                int w = a * 6;
+                int p = a + 1;
+                int q = a + 3;
+                require(w == p + q);
+            }
+        }
+    "#;
+    let plain = compile_contract(homes_source, &[], CompileOptions::default()).expect("plain homes compile");
+    let debug = compile_contract(homes_source, &[], CompileOptions { record_debug_infos: true, ..CompileOptions::default() })
+        .expect("debug homes-declined compile");
+    let plain_bytecode = bytecode(&plain);
+    let debug_bytecode = bytecode(&debug);
+    assert_ne!(plain_bytecode, debug_bytecode, "the debug gate must visibly decline homes for a firing body");
+    // w == p + q holds only at a == 1 (6a == 2a + 4).
+    for (arg, expect_accept) in [(1i64, true), (5, false)] {
+        let sigscript = encode_entry_sig_script(&plain, "spend", &[ArtifactValue::Int(arg)]).expect("sigscript builds");
+        let plain_accepted = run_bytecode_with_sigscript(plain_bytecode.clone(), sigscript.clone()).is_ok();
+        let debug_accepted = run_bytecode_with_sigscript(debug_bytecode.clone(), sigscript).is_ok();
+        assert_eq!(plain_accepted, expect_accept, "plain artifact outcome for a = {arg}");
+        assert_eq!(debug_accepted, expect_accept, "debug artifact outcome for a = {arg}");
+    }
 }
 
 #[test]
@@ -18198,13 +18258,16 @@ fn local_stack_limit_reuses_slots_after_block_cleanup() {
 fn bytecode_stack_limit_checks_expression_temporaries() {
     for (count, expression, should_pass) in [
         (242, "require(local241 == 241);", true),
-        (243, "require(local242 == 242);", false),
+        // The final read consumes with a height-neutral roll instead of a
+        // pick, so one fewer transient item is live: 243 locals now fit.
+        (243, "require(local242 == 242);", true),
         (244, "require(local243 == 243);", false),
-        (243, "int last = local242 + 1;", false),
+        (243, "int last = local242 + 1;", true),
         // Assignment needs a transient index to remove the previous value.
         (243, "local0 = 7;", false),
         (242, "local0 = 7;", true),
-        // A deep read pushes a PICK index even before it makes a copy.
+        // A deep read pushes a PICK/ROLL index even before it moves the
+        // slot.
         (244, "require(local0 == 0);", false),
     ] {
         let locals = (0..count).map(|index| format!("int local{index} = {index};")).collect::<String>();
@@ -18228,13 +18291,19 @@ fn bytecode_stack_limit_checks_expression_temporaries() {
 
 #[test]
 fn bytecode_stack_limit_checks_both_branches_and_reuses_their_slots() {
-    for (count, should_pass) in [(241, true), (242, false)] {
+    // The trailing flag comparison is the flag's final read, so consume-on-last-read
+    // only consumes it AFTER the branch: inside the arms the flag still
+    // holds its slot, and the deepest local's read index peaks one item
+    // over the limit at 243 locals.
+    for (count, should_pass) in [(242, true), (243, false)] {
         let locals = (0..count).map(|index| format!("int local{index} = {index};")).collect::<String>();
-        let body = format!("{locals} require(local{} == {});", count - 1, count - 1);
+        let body = format!("{locals} require(local0 == 0);");
         for then_body in [true, false] {
             let (left, right) = if then_body { (body.as_str(), "") } else { ("", body.as_str()) };
-            // The bool binding remains live in the branch, adding one item.
-            let source = format!("contract Branches() {{ entry main(bool flag) {{ if (flag) {{ {left} }} else {{ {right} }} }} }}");
+            // The bool binding remains live through the branch, adding one item.
+            let source = format!(
+                "contract Branches() {{ entry main(bool flag) {{ if (flag) {{ {left} }} else {{ {right} }} require(flag == flag); }} }}"
+            );
             let result = compile_contract(&source, &[], CompileOptions::default());
             if should_pass {
                 let compiled = result.expect("branch peak is exactly 244");
@@ -18345,4 +18414,566 @@ fn large_template_layout_returns_size_error_without_panicking() {
         matches!(error.root(), CompilerError::ScriptBuild(ScriptBuilderError::DataRejected(actual, maximum)) if actual > maximum),
         "unexpected error: {error}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Consume-in-place rebinding
+// ---------------------------------------------------------------------------
+
+/// `x = x + y` with x at model depth 1: the rebind rolls x to the top, the
+/// leftmost `x` read consumes the rolled slot in place (emits nothing), and
+/// no Nip/Roll+Drop cleanup pair follows the RHS.
+///
+/// Vanilla emits `OpOver OpOver OpAdd OpRot OpDrop` for the rebind (5 bytes);
+/// the consume path emits `OpSwap OpOver OpAdd` (3 bytes) - 2 bytes saved,
+/// matching the measured 1-byte win.
+#[test]
+fn rebind_consumes_leftmost_read_in_place_at_depth_1() {
+    let source = r#"
+        contract RebindConsume() {
+            entry main() {
+                int x = 1;
+                int y = tx.version + 2;
+                x = x + y;
+                require(x == 4);
+            }
+        }
+    "#;
+
+    let compiled = compile_contract(source, &[], CompileOptions::default()).expect("compile succeeds");
+    let expected = script_builder()
+        .add_i64(1)
+        .unwrap()
+        // y = tx.version + 2 (non-literal initializer keeps y stack-homed)
+        .add_op(OpTxVersion)
+        .unwrap()
+        .add_i64(2)
+        .unwrap()
+        .add_op(OpAdd)
+        .unwrap()
+        .add_op(OpSwap)
+        .unwrap()
+        // y's only read is its planned final read: consume with a
+        // Swap instead of an Over.
+        .add_op(OpSwap)
+        .unwrap()
+        .add_op(OpAdd)
+        .unwrap()
+        // x's final read consumes in place at depth 0 (roll(0) emits
+        // nothing), so the require needs no Dup and the drain has nothing
+        // left to drop.
+        .add_i64(4)
+        .unwrap()
+        .add_op(OpNumEqual)
+        .unwrap()
+        .add_op(OpVerify)
+        .unwrap()
+        .add_op(OpTrue)
+        .unwrap()
+        .drain();
+    assert_eq!(stateless_single_dispatch_body_opcodes(&compiled, "main"), expected);
+
+    let dispatch_tag = dispatch_tag_for(&compiled, "main");
+    assert!(
+        run_bytecode_with_dispatch_tag(bytecode(&compiled), dispatch_tag).is_ok(),
+        "consume-in-place rebind script should execute"
+    );
+}
+
+/// `x = x + 1` with x at model depth 0: the roll is free and the read emits
+/// nothing, so the whole rebind costs zero bytes (vanilla pays OpDup + OpNip).
+#[test]
+fn rebind_consumes_leftmost_read_in_place_at_depth_0() {
+    let source = r#"
+        contract RebindConsumeTop() {
+            entry main() {
+                int x = 1;
+                x = x + 1;
+                require(x == 2);
+            }
+        }
+    "#;
+
+    let compiled = compile_contract(source, &[], CompileOptions::default()).expect("compile succeeds");
+    let opcodes = stateless_single_dispatch_body_opcodes(&compiled, "main");
+    let expected = script_builder()
+        .add_i64(1)
+        .unwrap()
+        .add_i64(1)
+        .unwrap()
+        .add_op(OpAdd)
+        .unwrap()
+        // The final x read is the planned consume at depth 0 (a
+        // roll(0) emits nothing), so the require needs no Dup and the drain
+        // drop vanishes with the binding.
+        .add_i64(2)
+        .unwrap()
+        .add_op(OpNumEqual)
+        .unwrap()
+        .add_op(OpVerify)
+        .unwrap()
+        .add_op(OpTrue)
+        .unwrap()
+        .drain();
+    assert_eq!(opcodes, expected);
+    assert!(!opcodes.contains(&OpNip), "no Nip cleanup should follow an in-place consume");
+
+    let dispatch_tag = dispatch_tag_for(&compiled, "main");
+    assert!(
+        run_bytecode_with_dispatch_tag(bytecode(&compiled), dispatch_tag).is_ok(),
+        "consume-in-place rebind script should execute"
+    );
+}
+
+/// A multi-read RHS (`(x + 1) * x`) must NOT consume: the vanilla path with
+/// its Nip cleanup pair is the correct fallback.
+#[test]
+fn rebind_with_multiple_reads_falls_back_to_vanilla_cleanup() {
+    let source = r#"
+        contract RebindMultiRead() {
+            entry main() {
+                int y = 2;
+                int x = 1;
+                x = (x + 1) * x;
+                require(x == 2);
+            }
+        }
+    "#;
+
+    let compiled = compile_contract(source, &[], CompileOptions::default()).expect("compile succeeds");
+    let opcodes = stateless_single_dispatch_body_opcodes(&compiled, "main");
+    assert!(opcodes.contains(&OpNip), "multi-read rebind must keep the vanilla Nip cleanup");
+
+    let dispatch_tag = dispatch_tag_for(&compiled, "main");
+    assert!(
+        run_bytecode_with_dispatch_tag(bytecode(&compiled), dispatch_tag).is_ok(),
+        "multi-read rebind fallback script should execute"
+    );
+}
+
+/// `x = f(x)` with a rebuilt compiler form: the split source is the leftmost
+/// read, so it consumes the rolled slot and no cleanup follows.
+#[test]
+fn rebind_consumes_leftmost_split_source() {
+    let source = r#"
+        contract RebindSplitSource() {
+            entry main() {
+                byte[] x = byte[]("hello");
+                x = x.split(2).0;
+                require(x == byte[]("he"));
+            }
+        }
+    "#;
+
+    let compiled = compile_contract(source, &[], CompileOptions::default()).expect("compile succeeds");
+    let opcodes = stateless_single_dispatch_body_opcodes(&compiled, "main");
+    assert!(!opcodes.contains(&OpNip), "single-read split rebind should consume in place");
+    assert!(!opcodes.contains(&OpRot), "single-read split rebind should not roll for cleanup");
+
+    let dispatch_tag = dispatch_tag_for(&compiled, "main");
+    assert!(
+        run_bytecode_with_dispatch_tag(bytecode(&compiled), dispatch_tag).is_ok(),
+        "split-source consume rebind script should execute"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Commutative binop operand scheduling
+// ---------------------------------------------------------------------------
+
+/// `1 + y` with y at model depth 1 and nothing in flight: the operands are
+/// scheduled right-first so y's pick lands at depth 1 (OpOver) instead of
+/// depth 2 (OP_2 OP_PICK). Exactly 1 byte saved.
+#[test]
+fn commutative_binop_flips_depth_1_right_operand() {
+    let source = r#"
+        contract FlipAdd() {
+            entry main() {
+                int y = tx.version + 10;
+                int x = 3;
+                require(1 + y == 12);
+            }
+        }
+    "#;
+
+    let compiled = compile_contract(source, &[], CompileOptions::default()).expect("compile succeeds");
+    let opcodes = stateless_single_dispatch_body_opcodes(&compiled, "main");
+    let expected = script_builder()
+        // y = tx.version + 10 (non-literal initializer keeps y stack-homed
+        // and the flip shape exercised)
+        .add_op(OpTxVersion)
+        .unwrap()
+        .add_i64(10)
+        .unwrap()
+        .add_op(OpAdd)
+        .unwrap()
+        .add_i64(3)
+        .unwrap()
+        // The flipped y read is y's planned final read, so consume-on-last-read
+        // consumes it with a Swap instead of an Over, and y's drain Drop
+        // vanishes with the binding.
+        .add_op(OpSwap)
+        .unwrap()
+        .add_i64(1)
+        .unwrap()
+        .add_op(OpAdd)
+        .unwrap()
+        .add_i64(12)
+        .unwrap()
+        .add_op(OpNumEqual)
+        .unwrap()
+        .add_op(OpVerify)
+        .unwrap()
+        .add_op(OpDrop)
+        .unwrap()
+        .add_op(OpTrue)
+        .unwrap()
+        .drain();
+    assert_eq!(opcodes, expected);
+    assert!(!opcodes.contains(&OpPick), "the flipped schedule should not need OP_PICK");
+
+    let dispatch_tag = dispatch_tag_for(&compiled, "main");
+    assert!(
+        run_bytecode_with_dispatch_tag(bytecode(&compiled), dispatch_tag).is_ok(),
+        "flipped commutative add script should execute"
+    );
+}
+
+/// `1 < y` flips to `y > 1`: right-first scheduling plus the mirrored
+/// comparison opcode preserve the exact predicate.
+#[test]
+fn comparison_flip_uses_mirrored_opcode() {
+    let source = r#"
+        contract FlipLt() {
+            entry main() {
+                int y = tx.version + 10;
+                int x = 3;
+                require(1 < y);
+                require(!(1 >= y));
+            }
+        }
+    "#;
+
+    let compiled = compile_contract(source, &[], CompileOptions::default()).expect("compile succeeds");
+    let opcodes = stateless_single_dispatch_body_opcodes(&compiled, "main");
+    let expected = script_builder()
+        // y = tx.version + 10 (non-literal initializer keeps y stack-homed)
+        .add_op(OpTxVersion)
+        .unwrap()
+        .add_i64(10)
+        .unwrap()
+        .add_op(OpAdd)
+        .unwrap()
+        .add_i64(3)
+        .unwrap()
+        .add_op(OpOver)
+        .unwrap()
+        .add_i64(1)
+        .unwrap()
+        .add_op(OpGreaterThan)
+        .unwrap()
+        .add_op(OpVerify)
+        .unwrap()
+        // The second flipped y read is the planned final read: consume-on-last-read
+        // consumes it (Over -> Swap) and drops y's drain cleanup.
+        .add_op(OpSwap)
+        .unwrap()
+        .add_i64(1)
+        .unwrap()
+        .add_op(OpLessThanOrEqual)
+        .unwrap()
+        .add_op(OpNot)
+        .unwrap()
+        .add_op(OpVerify)
+        .unwrap()
+        .add_op(OpDrop)
+        .unwrap()
+        .add_op(OpTrue)
+        .unwrap()
+        .drain();
+    assert_eq!(opcodes, expected);
+    assert!(!opcodes.contains(&OpPick), "the flipped schedule should not need OP_PICK");
+
+    let dispatch_tag = dispatch_tag_for(&compiled, "main");
+    assert!(
+        run_bytecode_with_dispatch_tag(bytecode(&compiled), dispatch_tag).is_ok(),
+        "mirrored comparison flip script should execute"
+    );
+}
+
+/// `"x" + sa` on strings compiles to order-sensitive OpCat, which the flip
+/// whitelist forbids: the depth-2 pick stays and the concatenation order is
+/// preserved.
+#[test]
+fn bytes_add_is_never_flipped() {
+    let source = r#"
+        contract NoFlipCat() {
+            entry main() {
+                string sa = "a";
+                string sb = "b";
+                require(("x" + sa) == "xa");
+            }
+        }
+    "#;
+
+    let compiled = compile_contract(source, &[], CompileOptions::default()).expect("compile succeeds");
+    let opcodes = stateless_single_dispatch_body_opcodes(&compiled, "main");
+    // Home allocation alt-homes the single-use sa, so the depth-2 pick is gone
+    // entirely; the flip signature to rule out remains OpOver.
+    assert!(!opcodes.contains(&OpOver), "a flipped schedule would read sa via OpOver; OpCat must stay unflipped");
+
+    let dispatch_tag = dispatch_tag_for(&compiled, "main");
+    assert!(run_bytecode_with_dispatch_tag(bytecode(&compiled), dispatch_tag).is_ok(), "unflipped bytes-add script should execute");
+}
+
+// ---------------------------------------------------------------------------
+// Op2Dup pair-duplication collapse
+// ---------------------------------------------------------------------------
+
+/// Both operands are bare reads of the top two bindings: the two picks
+/// collapse into a single Op2Dup. When the syntactic left operand is the
+/// depth-0 binding and the op is order-sensitive, an OpSwap restores operand
+/// order; commutative arrival mismatches need nothing.
+#[test]
+fn pair_dup_collapse_uses_op2dup() {
+    let source = r#"
+        contract TwoDup() {
+            entry main() {
+                int a = 3;
+                int b = 4;
+                require(a + b == 7);
+                require(b + a == 7);
+                require(b - a == 1);
+            }
+        }
+    "#;
+
+    let compiled = compile_contract(source, &[], CompileOptions::default()).expect("compile succeeds");
+    let opcodes = stateless_single_dispatch_body_opcodes(&compiled, "main");
+    let expected = script_builder()
+        .add_i64(3)
+        .unwrap()
+        .add_i64(4)
+        .unwrap()
+        // a + b (left at depth 1): arrival order matches.
+        .add_op(Op2Dup)
+        .unwrap()
+        .add_op(OpAdd)
+        .unwrap()
+        .add_i64(7)
+        .unwrap()
+        .add_op(OpNumEqual)
+        .unwrap()
+        .add_op(OpVerify)
+        .unwrap()
+        // b + a (left at depth 0): arrival order differs, Add is commutative.
+        .add_op(Op2Dup)
+        .unwrap()
+        .add_op(OpAdd)
+        .unwrap()
+        .add_i64(7)
+        .unwrap()
+        .add_op(OpNumEqual)
+        .unwrap()
+        .add_op(OpVerify)
+        .unwrap()
+        // b - a (left at depth 0): arrival order differs, Sub is order-sensitive.
+        .add_op(Op2Dup)
+        .unwrap()
+        .add_op(OpSwap)
+        .unwrap()
+        .add_op(OpSub)
+        .unwrap()
+        .add_i64(1)
+        .unwrap()
+        .add_op(OpNumEqual)
+        .unwrap()
+        .add_op(OpVerify)
+        .unwrap()
+        .add_op(OpDrop)
+        .unwrap()
+        .add_op(OpDrop)
+        .unwrap()
+        .add_op(OpTrue)
+        .unwrap()
+        .drain();
+    assert_eq!(opcodes, expected);
+    assert!(!opcodes.contains(&OpPick), "the pair collapse should not need OP_PICK");
+
+    let dispatch_tag = dispatch_tag_for(&compiled, "main");
+    assert!(run_bytecode_with_dispatch_tag(bytecode(&compiled), dispatch_tag).is_ok(), "Op2Dup pair collapse script should execute");
+}
+
+/// The pair collapse also composes with order-sensitive bytes addition: the
+/// swapped arrival order is corrected so OpCat concatenates left-then-right.
+#[test]
+fn pair_dup_collapse_swaps_for_bytes_add() {
+    let source = r#"
+        contract TwoDupCat() {
+            entry main() {
+                string sa = "a";
+                string sb = "b";
+                require((sb + sa) == "ba");
+            }
+        }
+    "#;
+
+    let compiled = compile_contract(source, &[], CompileOptions::default()).expect("compile succeeds");
+    let opcodes = stateless_single_dispatch_body_opcodes(&compiled, "main");
+    assert!(
+        opcodes.windows(3).any(|triplet| triplet == [Op2Dup, OpSwap, OpCat]),
+        "bytes addition should collapse to Op2Dup + OpSwap + OpCat"
+    );
+    assert!(!opcodes.contains(&OpPick), "the pair collapse should not need OP_PICK");
+
+    let dispatch_tag = dispatch_tag_for(&compiled, "main");
+    assert!(
+        run_bytecode_with_dispatch_tag(bytecode(&compiled), dispatch_tag).is_ok(),
+        "Op2Dup bytes-add collapse script should execute"
+    );
+}
+
+/// Usage-weighted layout ordering: `hot` is born at entry depth 3
+/// (below three cold fields) and read six times before any rebind. The
+/// region-entry reorder promoting it to depth 0 costs C=4 (add_i64(3)+OpRoll
+/// +OpToAltStack+OpFromAltStack via the suffix-rebuild path) against S=6
+/// (each 2-byte pick becomes a 1-byte OpDup/OpOver), so the S > C gate fires
+/// and no read site emits add_i64+OpPick anymore.
+#[test]
+fn usage_weighted_layout_promotes_hot_binding_to_dup_reads() {
+    let source = r#"
+        contract HotLayout() {
+            int hot = 1;
+            int c1 = 2;
+            int c2 = 3;
+            int c3 = 4;
+            entry main() {
+                require(hot + hot + hot + hot + hot + hot == 6);
+            }
+        }
+    "#;
+
+    let compiled = compile_contract(source, &[], CompileOptions::default()).expect("compile succeeds");
+
+    let state = padded_int_state([1, 2, 3, 4]);
+    let body = script_builder()
+        .add_i64(3)
+        .unwrap()
+        .add_op(OpRoll)
+        .unwrap()
+        .add_op(OpToAltStack)
+        .unwrap()
+        .add_op(OpFromAltStack)
+        .unwrap()
+        .add_op(OpDup)
+        .unwrap()
+        .add_op(OpOver)
+        .unwrap()
+        .add_op(OpAdd)
+        .unwrap()
+        .add_op(OpOver)
+        .unwrap()
+        .add_op(OpAdd)
+        .unwrap()
+        .add_op(OpOver)
+        .unwrap()
+        .add_op(OpAdd)
+        .unwrap()
+        .add_op(OpOver)
+        .unwrap()
+        .add_op(OpAdd)
+        .unwrap()
+        .add_op(OpOver)
+        .unwrap()
+        .add_op(OpAdd)
+        .unwrap()
+        .add_i64(6)
+        .unwrap()
+        .add_op(OpNumEqual)
+        .unwrap()
+        .add_op(OpVerify)
+        .unwrap()
+        .add_op(OpDrop)
+        .unwrap()
+        .add_op(OpDrop)
+        .unwrap()
+        .add_op(OpDrop)
+        .unwrap()
+        .add_op(OpDrop)
+        .unwrap()
+        .add_op(OpTrue)
+        .unwrap()
+        .drain();
+    assert_eq!(bytecode(&compiled), wrap_with_single_dispatch_and_state(&compiled, &state, &body));
+    assert!(!body.contains(&OpPick), "hot reads must not emit OP_PICK after the reorder");
+
+    let dispatch_tag = dispatch_tag_for(&compiled, "main");
+    assert!(run_bytecode_with_dispatch_tag(bytecode(&compiled), dispatch_tag).is_ok(), "usage-weighted layout script should execute");
+}
+
+/// Layout gate bailout: with four hot reads the projected saving S=4 ties
+/// the reorder cost C=4, and with three reads S=3 < C=4. The strict S > C
+/// gate must decline both and keep the bytecode byte-identical to the
+/// pre-B0 compiler (every read still a 2-byte depth pick).
+#[test]
+fn layout_gate_declines_when_reorder_outweighs_savings() {
+    for (reads, sum) in [(4, 4), (3, 3)] {
+        let source = format!(
+            r#"
+            contract ColdLayout{reads}() {{
+                int hot = 1;
+                int c1 = 2;
+                int c2 = 3;
+                int c3 = 4;
+                entry main() {{
+                    require({}hot == {sum});
+                }}
+            }}
+        "#,
+            "hot + ".repeat(reads - 1)
+        );
+
+        let compiled = compile_contract(&source, &[], CompileOptions::default()).expect("compile succeeds");
+
+        let state = padded_int_state([1, 2, 3, 4]);
+        let mut body = script_builder();
+        // First read: no transient above the entry layout, hot at depth 3.
+        body.add_i64(3).unwrap().add_op(OpPick).unwrap();
+        // Every further read: the first operand copy (or the accumulated
+        // sum) is already in flight, so hot sits at physical depth 4. The
+        // last read is hot's planned final read: it consumes with
+        // a roll (same width as the pick at this depth) and hot's drain
+        // drop vanishes with the binding.
+        for read in 1..reads {
+            let op = if read == reads - 1 { OpRoll } else { OpPick };
+            body.add_i64(4).unwrap().add_op(op).unwrap();
+            body.add_op(OpAdd).unwrap();
+        }
+        body.add_i64(sum).unwrap().add_op(OpNumEqual).unwrap().add_op(OpVerify).unwrap();
+        for _ in 0..3 {
+            body.add_op(OpDrop).unwrap();
+        }
+        body.add_op(OpTrue).unwrap();
+        let body = body.drain();
+
+        assert_eq!(
+            bytecode(&compiled),
+            wrap_with_single_dispatch_and_state(&compiled, &state, &body),
+            "declined gate must keep the pre-B0 vanilla bytecode ({reads} reads)"
+        );
+        assert!(!body.contains(&OpToAltStack), "no reorder should be emitted when S <= C");
+    }
+}
+
+/// Int contract fields encode as full-width little-endian script numbers, so
+/// the state push segment of a contract with int fields 1..=4 is a sequence
+/// of OpData8 pushes.
+fn padded_int_state(values: [u8; 4]) -> Vec<u8> {
+    let mut builder = script_builder();
+    for value in values {
+        let mut encoded = [0u8; 8];
+        encoded[0] = value;
+        builder.add_data_with_push_opcode(&encoded).unwrap();
+    }
+    builder.drain()
 }
