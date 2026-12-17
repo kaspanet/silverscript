@@ -1,7 +1,5 @@
 use super::*;
-use crate::compiler::builtin_types::{builtin_parameters, g16_verify_parameter_types, r0_succinct_verify_unavailable};
-use kaspa_txscript::zk_precompiles::tags::ZkTag;
-use kaspa_txscript_zk_sdk::append_r0_groth16_verifier_dynamic_image_id;
+use crate::compiler::builtin_types::builtin_parameters;
 
 pub(super) fn compile_call_expr<'i>(
     ctx: &mut CompileExprContext<'_, '_, 'i>,
@@ -37,11 +35,6 @@ pub(super) fn compile_call_expr<'i>(
         "checkSigEcdsa" => compile_checksig_ecdsa_call(ctx, args),
         "checkMsgSig" => compile_check_msg_sig_call(ctx, name, args, OpCheckSigFromStack),
         "checkMsgSigEcdsa" => compile_check_msg_sig_call(ctx, name, args, OpCheckSigFromStackECDSA),
-        "g16.verify" => compile_g16_verify_call(ctx, args),
-        "r0.g16.verify" => compile_r0_groth16_verify_call(ctx, args),
-        "r0.succinct.verify" | "r0.succinct.blake2b.verify" | "r0.succinct.poseidon2.verify" | "r0.succinct.sha256.verify" => {
-            compile_r0_succinct_verify_call(ctx, name, args)
-        }
         _ => compile_unknown_function_call(name),
     }
 }
@@ -278,64 +271,6 @@ fn compile_check_msg_sig_call<'i>(
     }
     compile_typed_builtin_args(ctx, name, args)?;
     ctx.emit_op(opcode, -2)?;
-    Ok(())
-}
-
-fn compile_g16_verify_call<'i>(ctx: &mut CompileExprContext<'_, '_, 'i>, args: &[Expr<'i>]) -> Result<(), CompilerError> {
-    if args.len() < 2 {
-        return Err(CompilerError::Unsupported("g16.verify() expects at least 2 arguments".to_string()));
-    }
-
-    let parameters = g16_verify_parameter_types();
-    let public_inputs = &args[2..];
-    // The precompile pops public inputs in source order, so push them in reverse.
-    for public_input in public_inputs.iter().rev() {
-        compile_expr_with_context(ctx, public_input, Some(&parameters.public_input))?;
-    }
-    ctx.push_int(public_inputs.len() as i64)?;
-    compile_expr_with_context(ctx, &args[1], Some(&parameters.proof))?;
-    compile_expr_with_context(ctx, &args[0], Some(&parameters.verifying_key))?;
-    ctx.push_data(&[ZkTag::Groth16 as u8])?;
-    ctx.emit_op(OpZkPrecompile, -(public_inputs.len() as i64 + 3))?;
-    ctx.emit_op(OpDrop, -1)?; // Drop the OpTrue pushed after successful verification.
-    Ok(())
-}
-
-fn compile_r0_groth16_verify_call<'i>(ctx: &mut CompileExprContext<'_, '_, 'i>, args: &[Expr<'i>]) -> Result<(), CompilerError> {
-    compile_typed_builtin_args(ctx, "r0.g16.verify", args)?;
-    let (builder, stack_depth) = ctx.emitter.parts();
-    append_r0_groth16_verifier_dynamic_image_id(builder)
-        .map_err(|err| CompilerError::Unsupported(format!("failed to append r0 Groth16 verifier: {err}")))?;
-    *stack_depth -= 2;
-    ctx.emit_op(OpDrop, -1)?; // OpDrop the OpTrue that is pushed by the verifier
-    Ok(())
-}
-
-fn compile_r0_succinct_verify_call<'i>(
-    ctx: &mut CompileExprContext<'_, '_, 'i>,
-    name: &str,
-    args: &[Expr<'i>],
-) -> Result<(), CompilerError> {
-    if let Some(err) = r0_succinct_verify_unavailable(name) {
-        return Err(err);
-    }
-
-    let hash_fn_id = match name {
-        "r0.succinct.verify" | "r0.succinct.poseidon2.verify" => 1,
-        "r0.succinct.blake2b.verify" | "r0.succinct.sha256.verify" => {
-            return Err(CompilerError::Unsupported(format!(
-                "{name}() is reserved for future use by the Kaspa script engine; only Poseidon2 R0 Succinct verification is currently supported"
-            )));
-        }
-        _ => return Err(CompilerError::Unsupported(format!("unknown R0 Succinct verifier '{name}'"))),
-    };
-
-    compile_typed_builtin_args(ctx, name, args)?;
-    ctx.push_data(&[hash_fn_id])?;
-    #[allow(deprecated, reason = "R0 Succinct compilation is disabled above while its lowering is retained")]
-    ctx.push_data(&[ZkTag::R0Succinct as u8])?;
-    ctx.emit_op(OpZkPrecompile, -8)?;
-    ctx.emit_op(OpDrop, -1)?; // OpDrop the OpTrue that is pushed by the verifier
     Ok(())
 }
 

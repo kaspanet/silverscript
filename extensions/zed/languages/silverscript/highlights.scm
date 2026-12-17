@@ -76,20 +76,6 @@
   (#match? @function.builtin
     "^(readInputState|readInputStateWithTemplate|validateOutputState|validateOutputStateWithTemplate|validateOutputStateWithInputTemplate|verifyOutputState|verifyOutputStates|sha256|OpTxSubnetId|OpTxGas|OpTxPayloadLen|OpTxPayloadSubstr|OpOutpointTxId|OpOutpointIndex|OpTxInputScriptSigLen|OpTxInputScriptSigSubstr|OpTxInputSeq|OpTxInputIsCoinbase|OpTxInputSpkLen|OpTxInputSpkSubstr|OpTxOutputSpkLen|OpTxOutputSpkSubstr|OpAuthOutputCount|OpAuthOutputIdx|OpInputCovenantId|OpOutputCovenantId|OpCovInputCount|OpCovInputIdx|OpCovOutputCount|OpCovOutputIdx|OpNum2Bin|OpBin2Num|OpChainblockSeqCommit|checkMsgSig|checkMsgSigEcdsa|checkSigEcdsa|checkSig|checkMultiSig|blake2b|blake2bWithKey|blake3|blake3WithKey|templateHash)$"))
 
-(call_statement
-  (member_access
-    name: (identifier) @function.builtin)
-  .
-  (call_suffix))
-
-(postfix
-  (postfix_op
-    (member_access
-      name: (identifier) @function.builtin))
-  .
-  (postfix_op
-    (call_suffix)))
-
 (unary_suffix) @property
 
 (split_call

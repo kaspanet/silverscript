@@ -30,9 +30,8 @@ contract C() {
 
 Before relying on an operation's result, the contract must validate all
 run-time values needed to satisfy the preconditions below. A failed `require`,
-an unsatisfied time constraint, an explicit termination, or a failed
-zero-knowledge proof is an intentional validation failure and is not
-classified as undefined behaviour here.
+an unsatisfied time constraint, and an explicit termination are intentional
+validation failures.
 
 ## Integer expressions
 

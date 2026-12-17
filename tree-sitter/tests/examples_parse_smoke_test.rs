@@ -8,6 +8,17 @@ fn examples_dir() -> PathBuf {
 }
 
 #[test]
+fn rejects_removed_qualified_calls() {
+    let mut parser = Parser::new();
+    parser.set_language(&silverscript_tree_sitter::LANGUAGE.into()).expect("failed to load tree-sitter-silverscript grammar");
+    for statement in ["g16.verify();", "require(r0.succinct.poseidon2.verify());"] {
+        let source = format!("contract Test() {{ entry main() {{ {statement} }} }}");
+        let tree = parser.parse(&source, None).expect("parser should return a tree");
+        assert!(tree.root_node().has_error(), "parsed removed call: {statement}");
+    }
+}
+
+#[test]
 // note: tree-sitter parse "my-file.sil" produces more descriptive outputs when errored but is heavier to run
 fn parses_all_examples_without_errors() {
     let examples_dir = examples_dir();
