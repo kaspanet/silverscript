@@ -1,6 +1,6 @@
 use crate::ast::{ArrayDim, IndexedIntrospectionKind, IntrospectionKind, TypeBase, TypeRef};
 
-use super::{CompilerError, STATE_TYPE_NAME};
+use super::STATE_TYPE_NAME;
 
 fn scalar(base: TypeBase) -> TypeRef {
     TypeRef { base, array_dims: Vec::new() }
@@ -13,21 +13,8 @@ fn byte_array(dimension: ArrayDim) -> TypeRef {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum BuiltinReturn {
     Value(TypeRef),
+    #[allow(dead_code, reason = "The removed ZK builtins were the only builtins that returned no value")]
     Void,
-}
-
-pub(super) struct G16VerifyParameterTypes {
-    pub(super) verifying_key: TypeRef,
-    pub(super) proof: TypeRef,
-    pub(super) public_input: TypeRef,
-}
-
-pub(super) fn g16_verify_parameter_types() -> G16VerifyParameterTypes {
-    G16VerifyParameterTypes {
-        verifying_key: byte_array(ArrayDim::Dynamic),
-        proof: byte_array(ArrayDim::Dynamic),
-        public_input: byte_array(ArrayDim::Fixed(32)),
-    }
 }
 
 pub(super) fn introspection_type(op: IntrospectionKind) -> TypeRef {
@@ -81,12 +68,6 @@ pub(super) fn builtin_return(name: &str) -> Option<BuiltinReturn> {
         | "OpCovOutputIdx" => scalar(TypeBase::Int),
         "length" => scalar(TypeBase::Int),
         "OpTxInputIsCoinbase" | "checkSig" | "checkSigEcdsa" | "checkMsgSig" | "checkMsgSigEcdsa" => scalar(TypeBase::Bool),
-        "g16.verify"
-        | "r0.g16.verify"
-        | "r0.succinct.verify"
-        | "r0.succinct.blake2b.verify"
-        | "r0.succinct.poseidon2.verify"
-        | "r0.succinct.sha256.verify" => return Some(BuiltinReturn::Void),
         "blake2b"
         | "blake2bWithKey"
         | "blake3"
@@ -111,17 +92,6 @@ pub(super) fn builtin_return_type(name: &str) -> Option<TypeRef> {
     match builtin_return(name)? {
         BuiltinReturn::Value(type_ref) => Some(type_ref),
         BuiltinReturn::Void => None,
-    }
-}
-
-pub(super) fn r0_succinct_verify_unavailable(name: &str) -> Option<CompilerError> {
-    match name {
-        "r0.succinct.verify" | "r0.succinct.blake2b.verify" | "r0.succinct.poseidon2.verify" | "r0.succinct.sha256.verify" => {
-            Some(CompilerError::Unsupported(format!(
-                "{name}() is currently not supported. See https://medium.com/@michaelsuttonil/what-the-risc-zero-advisory-means-for-kaspas-zk-covenants-e8cb067ea65b"
-            )))
-        }
-        _ => None,
     }
 }
 
@@ -196,22 +166,6 @@ pub(super) fn builtin_parameters(name: &str) -> Option<Vec<(&'static str, TypeRe
             ("template_suffix_len", scalar(TypeBase::Int)),
             ("expected_template_hash", byte_array(ArrayDim::Fixed(32))),
         ],
-        "r0.g16.verify" => vec![
-            ("journal_hash", byte_array(ArrayDim::Fixed(32))),
-            ("proof", byte_array(ArrayDim::Dynamic)),
-            ("image_id", byte_array(ArrayDim::Fixed(32))),
-        ],
-        "r0.succinct.verify" | "r0.succinct.blake2b.verify" | "r0.succinct.poseidon2.verify" | "r0.succinct.sha256.verify" => {
-            vec![
-                ("claim", byte_array(ArrayDim::Fixed(32))),
-                ("control_index", byte_array(ArrayDim::Fixed(4))),
-                ("control_digests", byte_array(ArrayDim::Dynamic)),
-                ("seal", byte_array(ArrayDim::Dynamic)),
-                ("journal", byte_array(ArrayDim::Fixed(32))),
-                ("image_id", byte_array(ArrayDim::Fixed(32))),
-                ("control_id", byte_array(ArrayDim::Fixed(32))),
-            ]
-        }
         "validateOutputState" => {
             vec![("outputIndex", scalar(TypeBase::Int)), ("newState", scalar(TypeBase::Custom(STATE_TYPE_NAME.to_string())))]
         }

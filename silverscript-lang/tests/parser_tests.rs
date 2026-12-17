@@ -405,41 +405,21 @@ fn parses_structs_and_field_access() {
 }
 
 #[test]
-fn parses_qualified_r0_verifier_calls() {
-    let input = r#"
-        contract R0(byte[32] image_id, byte[32] control_id) {
-            entry main() {
-                require(r0.g16.verify(image_id, bytes("proof"), image_id));
-                require(r0.succinct.sha256.verify(bytes("claim"), bytes("control_index"), bytes("control_digests"), bytes("seal"), bytes("journal"), image_id, control_id));
-                require(r0.succinct.verify(bytes("claim"), bytes("control_index"), bytes("control_digests"), bytes("seal"), bytes("journal"), image_id, control_id));
-            }
+fn rejects_removed_zk_verifier_calls() {
+    let names = [
+        "g16.verify",
+        "r0.g16.verify",
+        "r0.succinct.verify",
+        "r0.succinct.blake2b.verify",
+        "r0.succinct.poseidon2.verify",
+        "r0.succinct.sha256.verify",
+    ];
+    for name in names {
+        for statement in [format!("{name}();"), format!("require({name}());")] {
+            let source = format!("contract Test() {{ entry main() {{ {statement} }} }}");
+            assert!(parse_source_file(&source).is_err(), "parsed removed call: {statement}");
         }
-    "#;
-    assert!(parse_source_file(input).is_ok());
-}
-
-#[test]
-fn parses_g16_verify_call() {
-    let input = r#"
-        contract Groth16(byte[] verifying_key, byte[] proof, byte[32] public_input) {
-            entry verify() {
-                g16.verify(verifying_key, proof, public_input);
-            }
-        }
-    "#;
-    assert!(parse_source_file(input).is_ok());
-}
-
-#[test]
-fn rejects_misspelled_r0_succinct_verifier_call() {
-    let input = r#"
-        contract R0(byte[32] image_id, byte[32] control_id) {
-            entry main() {
-                require(r0.succint.verify(image_id, control_id));
-            }
-        }
-    "#;
-    assert!(parse_source_file(input).is_err());
+    }
 }
 
 #[test]

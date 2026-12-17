@@ -8,8 +8,8 @@ use crate::ast::{
 };
 
 use super::builtin_types::{
-    BuiltinReturn, builtin_parameters, builtin_return, constructor_parameters, constructor_return_type, g16_verify_parameter_types,
-    indexed_introspection_type, introspection_type, r0_succinct_verify_unavailable,
+    BuiltinReturn, builtin_parameters, builtin_return, constructor_parameters, constructor_return_type, indexed_introspection_type,
+    introspection_type,
 };
 use super::structs::{StructRegistry, flattened_struct_field_specs_for_type, is_struct, struct_name};
 use super::{
@@ -239,9 +239,6 @@ pub(super) fn check_call<'i>(
     expected: Option<&TypeRef>,
     ctx: &TypeCheckContext<'_, 'i>,
 ) -> Result<Option<TypeRef>, CompilerError> {
-    if let Some(err) = r0_succinct_verify_unavailable(name) {
-        return Err(err);
-    }
     if name == "readInputState" && !ctx.contract_fields.is_empty() {
         check_arity(name, args, 1)?;
         check_expr(&args[0], Some(&scalar_type(TypeBase::Int)), ctx)?;
@@ -349,14 +346,9 @@ pub(super) fn check_call<'i>(
     let Some(return_type) = builtin_return(name) else {
         return Err(CompilerError::Unsupported(format!("function '{name}' not found")));
     };
-    if name == "g16.verify" {
-        // g16.verify requires special treatment since it has variable amount of arguments
-        check_g16_verify_args(args, ctx)?;
-    } else {
-        let parameters = builtin_parameters(name)
-            .ok_or_else(|| CompilerError::Unsupported(format!("builtin function '{name}' has no parameter types")))?;
-        check_builtin_args(name, args, parameters, ctx)?;
-    }
+    let parameters = builtin_parameters(name)
+        .ok_or_else(|| CompilerError::Unsupported(format!("builtin function '{name}' has no parameter types")))?;
+    check_builtin_args(name, args, parameters, ctx)?;
     match return_type {
         BuiltinReturn::Value(type_ref) => Ok(Some(type_ref)),
         BuiltinReturn::Void => Ok(None),
@@ -467,20 +459,6 @@ fn known_cast_source_size<'i>(
         ExprKind::String(value) => Some(value.len()),
         _ => None,
     }))
-}
-
-fn check_g16_verify_args<'i>(args: &[Expr<'i>], ctx: &TypeCheckContext<'_, 'i>) -> Result<(), CompilerError> {
-    if args.len() < 2 {
-        return Err(CompilerError::Unsupported("g16.verify() expects at least 2 arguments".to_string()));
-    }
-
-    let parameters = g16_verify_parameter_types();
-    check_builtin_arg("g16.verify", "verifyingKey", &args[0], &parameters.verifying_key, ctx)?;
-    check_builtin_arg("g16.verify", "proof", &args[1], &parameters.proof, ctx)?;
-    for (index, arg) in args[2..].iter().enumerate() {
-        check_builtin_arg("g16.verify", &format!("publicInput{index}"), arg, &parameters.public_input, ctx)?;
-    }
-    Ok(())
 }
 
 fn check_builtin_args<'i>(

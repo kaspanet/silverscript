@@ -1,27 +1,26 @@
 #![allow(non_upper_case_globals)] // Match the VM's opcode constant names.
 
-//! Validate compiled bytecode fragments, including raw builder calls and SDK fragments.
+//! Validate compiled bytecode fragments, including raw builder calls.
 //!
 //! Analyze each entrypoint body with its own arguments and state fields. Check
 //! state initialization with the largest argument count and a saved dispatch tag.
 //! The caller checks dispatch using its fixed argument + field + 3 stack bound.
 //! Every IF/NOTIF explores both branches, joining equal-height stacks at ENDIF.
-//! Small constants survive copies and joins to resolve stack indices and arity.
+//! Small constants survive copies and joins to resolve stack indices.
 use super::FunctionAst;
 use crate::checked_arithmetic::checked_add;
 use crate::errors::CompilerError;
 use kaspa_consensus_core::hashing::sighash::SigHashReusedValuesUnsync;
 use kaspa_consensus_core::tx::PopulatedTransaction;
 use kaspa_txscript::opcodes::codes::*;
-use kaspa_txscript::zk_precompiles::tags::ZkTag;
 use kaspa_txscript::{MAX_STACK_SIZE, parse_script, serialize_i64};
 
 mod stack;
 use stack::Stack;
 
 /// What is known about one stack item. `Unknown` still counts as one item;
-/// `Bytes` keeps a small, exact byte value for operations that need a known index
-/// or argument count. Large literals and most computed results become unknown.
+/// `Bytes` keeps a small, exact byte value for operations that need a known index.
+/// Large literals and most computed results become unknown.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Value {
     Unknown,
@@ -30,8 +29,8 @@ enum Value {
 
 impl Value {
     fn literal(bytes: &[u8]) -> Self {
-        // Argument counts and stack indices fit in eight bytes. Do not
-        // retain potentially large proof/key/data literals in abstract states.
+        // Stack indices fit in eight bytes. Keep potentially large data literals
+        // out of abstract states.
         if bytes.len() <= 8 { Self::Bytes(bytes.to_vec()) } else { Self::Unknown }
     }
 
@@ -143,7 +142,7 @@ pub(super) fn validate_bytecode_stack_limits(
 /// for a body, or arguments on main and the saved dispatch tag on alt for state
 /// initialization.
 /// An unknown value still occupies one stack slot.
-/// We keep small literal values only to determine stack indices and ZK arg counts.
+/// We keep small literal values to determine stack indices.
 ///
 /// `current` holds the simulated stacks for the path being checked. For every
 /// contract IF/NOTIF, check BOTH paths without evaluating the condition:
@@ -210,14 +209,14 @@ fn analyze(instructions: &[Instruction], function: &str, initial: Stack) -> Resu
 
 /// Update the simulated main and alternate stacks for one opcode, assuming that
 /// opcode executes successfully. This tracks which items it consumes, produces,
-/// copies, or moves; it does not run arithmetic, hashes, or proof verification.
+/// copies, or moves without evaluating arithmetic or hashes.
 /// For example, ADD changes [x, y] into [Unknown], while DUP changes [x] into [x, x].
 ///
 /// Pushes and stack rearrangements preserve known values so later instructions
-/// can use them as stack indices or argument counts. Most other instructions use
+/// can use them as stack indices. Most other instructions use
 /// the fixed (pops, pushes) table below and produce unknown values. Instructions
-/// whose effect depends on an operand, such as PICK/ROLL or a ZK precompile, have
-/// dedicated handling and require the relevant index, tag, or count to be known.
+/// whose effect depends on an operand, such as PICK/ROLL, have dedicated handling
+/// and require the index to be known.
 ///
 /// Return an error if an operand is missing, an opcode is unmodeled, or its stack
 /// effect cannot be determined. `at` supplies the entrypoint and byte offset for
@@ -269,24 +268,6 @@ fn step(state: &mut Stack, instruction: &Instruction, at: &Location<'_>) -> Resu
             let depth = state.pop_count(at)?;
             let value = if op == OpRoll { state.remove(depth, at)? } else { state.peek(depth, at)?.clone() };
             state.push(value, at)?;
-        }
-        OpZkPrecompile => {
-            let tag = match state.pop(at)? {
-                Value::Bytes(bytes) if bytes.len() == 1 => ZkTag::try_from(bytes[0]).ok(),
-                _ => None,
-            }
-            .ok_or_else(|| at.error("ZK precompile tag is unknown or unsupported"))?;
-            let count = match tag {
-                ZkTag::Groth16 => {
-                    state.pop(at)?; // verification key
-                    state.pop(at)?; // proof
-                    state.pop_count(at)? // public input count
-                }
-                #[allow(deprecated, reason = "stack analysis models the legacy precompile's stack effect")]
-                ZkTag::R0Succinct => 8,
-            };
-            state.drop_items(count, at)?;
-            state.push(Value::number(1), at)?;
         }
         _ => {
             // Effects are those of the pinned Kaspa VM, on successful execution.
@@ -500,7 +481,6 @@ mod tests {
             vec![OpDrop, Op1, OpIf, OpElse, OpElse, OpEndIf],
             vec![OpDrop, OpCheckMultiSig],
             vec![OpDrop, OpPick],
-            vec![OpDrop, OpZkPrecompile],
             vec![OpPushData1],
         ] {
             assert!(matches!(check(&script, 1), Err(CompilerError::BytecodeStackAnalysis { .. })), "{script:?}");
@@ -514,34 +494,9 @@ mod tests {
     }
 
     #[test]
-    #[allow(deprecated, reason = "covers the stack effect of the legacy precompile")]
-    fn zk_argument_counts_and_saved_values_are_tracked() {
-        for tag in [ZkTag::Groth16, ZkTag::R0Succinct] {
-            let mut script = vec![OpDrop];
-            match tag {
-                ZkTag::Groth16 => {
-                    // Save/restore the proof as the SDK's generated verifier does.
-                    script.extend([Op0, OpToAltStack, Op0, Op0, Op2, OpFromAltStack, Op0]);
-                }
-                ZkTag::R0Succinct => script.extend(std::iter::repeat_n(Op0, 8)),
-            }
-            script.extend([1, tag as u8, OpZkPrecompile]);
-            script.extend(std::iter::repeat_n(Op1, 243));
-            check(&script, 0).unwrap();
-            script.push(Op1);
-            overflow(check(&script, 0).unwrap_err());
-        }
-        // Unknown public-input count must not silently use a default effect.
-        assert!(matches!(
-            check(&[OpDrop, Op0, Op0, 1, ZkTag::Groth16 as u8, OpZkPrecompile], 1),
-            Err(CompilerError::BytecodeStackAnalysis { .. })
-        ));
-    }
-
-    #[test]
     fn stack_manipulation_values_match_the_vm() {
         // Distinct constants make incorrect shuffle order visible, including
-        // errors that would later misidentify a dispatch tag or ZK count.
+        // errors that would later misidentify a dispatch tag.
         for ops in [
             vec![OpDup],
             vec![Op2Dup],

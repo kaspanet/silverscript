@@ -19,7 +19,7 @@ use silverscript_abi::ArtifactValue;
 use silverscript_lang::compiler::{CompileOptions, compile_to_sil_abi_artifact_with_options};
 use std::fs;
 
-use common::{bytecode, encode_entry_sig_script, encode_single_entry_sig_script, r0_groth16_fixture};
+use common::{bytecode, encode_entry_sig_script, encode_single_entry_sig_script};
 
 fn build_null_data_script(tag: i64, message: &str) -> Vec<u8> {
     ScriptBuilder::new().add_op(OpReturn).unwrap().add_i64(tag).unwrap().add_data(message.as_bytes()).unwrap().drain()
@@ -352,102 +352,6 @@ fn compiles_return_loop_example_file_and_verifies() {
     let sigscript = encode_single_entry_sig_script(&compiled, &[]).expect("sigscript builds");
     let result = run_contract_with_tx(script, output0_script, output1_script, 2000, 500, 500, sigscript, 0);
     assert!(result.is_ok(), "return loop failed: {}", result.unwrap_err());
-}
-
-#[test]
-fn compiles_r0_g16_example_and_verifies() {
-    let source = load_example_source("r0_g16.sil");
-    let (journal_hash, proof, image_id) = r0_groth16_fixture();
-    let compiled =
-        compile_to_sil_abi_artifact_with_options(&source, &[image_id.into()], CompileOptions::default()).expect("compile succeeds");
-    let sigscript =
-        encode_entry_sig_script(&compiled, "verify", &[journal_hash.into(), ArtifactValue::Bytes(proof)]).expect("sigscript builds");
-
-    let result = run_contract_with_tx(
-        bytecode(&compiled).clone(),
-        bytecode(&compiled).clone(),
-        bytecode(&compiled).clone(),
-        2000,
-        500,
-        500,
-        sigscript,
-        0,
-    );
-    assert!(result.is_ok(), "R0 Groth16 example failed: {}", result.unwrap_err());
-}
-
-#[test]
-fn compiles_g16_verify_example_and_verifies() {
-    let source = load_example_source("g16_verify.sil");
-    let (verifying_key, proof, public_inputs) = kaspa_txscript::zk_precompiles::tests::helpers::load_groth_fields();
-    let compiled = compile_to_sil_abi_artifact_with_options(&source, &[], CompileOptions::default()).expect("compile succeeds");
-    let mut args = vec![ArtifactValue::Bytes(verifying_key), ArtifactValue::Bytes(proof)];
-    args.extend(public_inputs.into_iter().map(Into::into));
-    let sigscript = encode_entry_sig_script(&compiled, "verify", &args).expect("sigscript builds");
-
-    let result = run_contract_with_tx(
-        bytecode(&compiled).clone(),
-        bytecode(&compiled).clone(),
-        bytecode(&compiled).clone(),
-        2000,
-        500,
-        500,
-        sigscript,
-        0,
-    );
-    assert!(result.is_ok(), "Groth16 example failed: {}", result.unwrap_err());
-}
-
-#[test]
-fn r0_succinct_examples_report_unsupported() {
-    for name in ["r0_succinct.sil", "r0_succinct_sha256.sil"] {
-        let source = load_example_source(name);
-        let args = [vec![0x11u8; 32].into(), vec![0x22u8; 32].into()];
-        let err = compile_to_sil_abi_artifact_with_options(&source, &args, CompileOptions::default())
-            .expect_err("R0 Succinct example should fail to compile");
-        assert!(err.to_string().contains("is currently not supported"), "unexpected error for {name}: {err}");
-    }
-}
-
-#[test]
-#[ignore = "Re-enable when R0 Succinct verification is supported again"]
-fn compiles_r0_succinct_example_and_verifies() {
-    let source = load_example_source("r0_succinct.sil");
-    let (control_id, seal, claim, hashfn, control_index, control_digests, journal, image_id) =
-        kaspa_txscript::zk_precompiles::tests::helpers::load_stark_fields();
-    assert_eq!(hashfn, vec![1u8], "fixture should use Poseidon2 hash function id");
-    let compiled = compile_to_sil_abi_artifact_with_options(&source, &[image_id.into(), control_id.into()], CompileOptions::default())
-        .expect("compile succeeds");
-    let sigscript = encode_entry_sig_script(
-        &compiled,
-        "verify",
-        &[claim.into(), control_index.into(), ArtifactValue::Bytes(control_digests), ArtifactValue::Bytes(seal), journal.into()],
-    )
-    .expect("sigscript builds");
-
-    let result = run_contract_with_tx(
-        bytecode(&compiled).clone(),
-        bytecode(&compiled).clone(),
-        bytecode(&compiled).clone(),
-        2000,
-        500,
-        500,
-        sigscript,
-        0,
-    );
-    assert!(result.is_ok(), "R0 Succinct example failed: {}", result.unwrap_err());
-}
-
-#[test]
-#[ignore = "Re-enable when R0 Succinct verification is supported again"]
-fn r0_succinct_sha256_example_is_reserved_for_future_use() {
-    let source = load_example_source("r0_succinct_sha256.sil");
-    let image_id = vec![0x11u8; 32];
-    let control_id = vec![0x22u8; 32];
-
-    let err = compile_to_sil_abi_artifact_with_options(&source, &[image_id.into(), control_id.into()], CompileOptions::default())
-        .expect_err("compile should fail");
-    assert!(err.to_string().contains("only Poseidon2 R0 Succinct verification is currently supported"), "unexpected error: {err}");
 }
 
 #[test]
