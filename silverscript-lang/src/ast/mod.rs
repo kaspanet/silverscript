@@ -1,3 +1,4 @@
+use std::borrow::Borrow;
 use std::collections::HashMap;
 use std::fmt;
 
@@ -1407,11 +1408,17 @@ fn format_state_bindings_lhs(struct_name: &str, bindings: &[StructBindingAst<'_>
     format_delimited_items(&format!("{struct_name} {{"), &items, "} = ", indent, first_line_col)
 }
 
-fn format_expr_list(exprs: &[Expr<'_>]) -> String {
-    exprs.iter().map(format_expr).collect::<Vec<_>>().join(", ")
+fn format_expr_list<'i>(exprs: &[impl Borrow<Expr<'i>>]) -> String {
+    exprs.iter().map(|expr| format_expr(expr.borrow())).collect::<Vec<_>>().join(", ")
 }
 
-fn format_call_indented(callee: &str, args: &[Expr<'_>], indent: usize, first_line_col: usize, suffix_width: usize) -> String {
+fn format_call_indented<'i>(
+    callee: &str,
+    args: &[impl Borrow<Expr<'i>>],
+    indent: usize,
+    first_line_col: usize,
+    suffix_width: usize,
+) -> String {
     let single = format!("{callee}({})", format_expr_list(args));
     if args.is_empty() || col_after(first_line_col, &single) + suffix_width <= MAX_LINE_WIDTH {
         return single;
@@ -1424,7 +1431,7 @@ fn format_call_indented(callee: &str, args: &[Expr<'_>], indent: usize, first_li
         .enumerate()
         .map(|(i, arg)| {
             let comma_width = usize::from(i + 1 < args.len());
-            let value = format_expr_with_suffix_width(arg, 0, false, child_indent, child_indent * INDENT_WIDTH, comma_width);
+            let value = format_expr_with_suffix_width(arg.borrow(), 0, false, child_indent, child_indent * INDENT_WIDTH, comma_width);
             format!("{child_pad}{value}")
         })
         .collect::<Vec<_>>()
@@ -1518,7 +1525,7 @@ fn format_expr_with_suffix_width(
         ExprKind::Slice { source, start, end, .. } => {
             let source_str = format_expr_with_suffix_width(source, PREC_POSTFIX, false, inner_indent, inner_col, ".slice(".len());
             let callee = format!("{source_str}.slice");
-            format_call_indented(&callee, &[(**start).clone(), (**end).clone()], inner_indent, inner_col, inner_suffix_width)
+            format_call_indented(&callee, &[start.as_ref(), end.as_ref()], inner_indent, inner_col, inner_suffix_width)
         }
         ExprKind::Split { source, index, part, .. } => {
             let source = format_expr_with_suffix_width(source, PREC_POSTFIX, false, inner_indent, inner_col, ".split(".len());
