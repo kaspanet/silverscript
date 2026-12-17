@@ -1126,7 +1126,7 @@ impl<'a> SourceFormatter<'a> {
                 self.write_assignment(&lhs, expr);
             }
             Statement::FunctionCall { name, args, .. } => {
-                let rendered = format_call_indented(name, args, self.indent, self.col_after(""));
+                let rendered = format_call_indented(name, args, self.indent, self.col_after(""), 1);
                 self.line(&format!("{rendered};"));
             }
             Statement::FunctionCallAssign { bindings, name, args, .. } => {
@@ -1138,19 +1138,19 @@ impl<'a> SourceFormatter<'a> {
                     self.col_after(""),
                 );
                 let rhs_col = col_after(self.col_after(""), &lhs);
-                let rhs = format_call_indented(name, args, self.indent, rhs_col);
+                let rhs = format_call_indented(name, args, self.indent, rhs_col, 1);
                 self.line(&format!("{lhs}{rhs};"));
             }
             Statement::StateFunctionCallAssign { target_struct, bindings, name, args, .. } => {
                 let lhs = format_state_bindings_lhs(target_struct, bindings, self.indent, self.col_after(""));
                 let rhs_col = col_after(self.col_after(""), &lhs);
-                let rhs = format_call_indented(name, args, self.indent, rhs_col);
+                let rhs = format_call_indented(name, args, self.indent, rhs_col, 1);
                 self.line(&format!("{lhs}{rhs};"));
             }
             Statement::StructDestructure { struct_name, bindings, expr, .. } => {
                 let lhs = format_state_bindings_lhs(struct_name, bindings, self.indent, self.col_after(""));
                 let rhs_col = col_after(self.col_after(""), &lhs);
-                let rhs = format_expr_indented(expr, 0, false, self.indent, rhs_col);
+                let rhs = format_expr_with_suffix_width(expr, 0, false, self.indent, rhs_col, 1);
                 self.line(&format!("{lhs}{rhs};"));
             }
             Statement::Assign { name, expr, .. } => {
@@ -1236,11 +1236,11 @@ impl<'a> SourceFormatter<'a> {
                 self.line("}");
             }
             Statement::Return { exprs, .. } => {
-                let rendered = format_call_indented("return", exprs, self.indent, self.col_after(""));
+                let rendered = format_call_indented("return", exprs, self.indent, self.col_after(""), 1);
                 self.line(&format!("{rendered};"));
             }
             Statement::Console { args, .. } => {
-                let rendered = format_call_indented("console.log", args, self.indent, self.col_after(""));
+                let rendered = format_call_indented("console.log", args, self.indent, self.col_after(""), 1);
                 self.line(&format!("{rendered};"));
             }
         }
@@ -1249,13 +1249,17 @@ impl<'a> SourceFormatter<'a> {
     fn write_assignment(&mut self, lhs: &str, expr: &Expr<'_>) {
         let prefix = format!("{lhs} = ");
         let col = self.col_after(&prefix);
-        let value = format_expr_indented(expr, 0, false, self.indent, col);
-        let rhs = format!("{value};");
-        // Keep the RHS intact if moving it to the next line is enough.
-        if col + rhs.len() > MAX_LINE_WIDTH && fits_on_line(self.indent + 1, &rhs) {
-            self.line(&format!("{lhs} =\n{}{rhs}", indent_str(self.indent + 1)));
+        let value = format_expr_with_suffix_width(expr, 0, false, self.indent, col, 1);
+        let first_line_width = match value.split_once('\n') {
+            Some((first, _)) => first.len(),
+            None => value.len() + 1,
+        };
+        if col + first_line_width > MAX_LINE_WIDTH {
+            let child_indent = self.indent + 1;
+            let value = format_expr_with_suffix_width(expr, 0, false, child_indent, child_indent * INDENT_WIDTH, 1);
+            self.line(&format!("{lhs} =\n{}{value};", indent_str(child_indent)));
         } else {
-            self.line(&format!("{prefix}{rhs}"));
+            self.line(&format!("{prefix}{value};"));
         }
     }
 
@@ -1407,9 +1411,9 @@ fn format_expr_list(exprs: &[Expr<'_>]) -> String {
     exprs.iter().map(format_expr).collect::<Vec<_>>().join(", ")
 }
 
-fn format_call_indented(callee: &str, args: &[Expr<'_>], indent: usize, first_line_col: usize) -> String {
+fn format_call_indented(callee: &str, args: &[Expr<'_>], indent: usize, first_line_col: usize, suffix_width: usize) -> String {
     let single = format!("{callee}({})", format_expr_list(args));
-    if args.is_empty() || col_after(first_line_col, &single) <= MAX_LINE_WIDTH {
+    if args.is_empty() || col_after(first_line_col, &single) + suffix_width <= MAX_LINE_WIDTH {
         return single;
     }
     let child_indent = indent + 1;
@@ -1417,10 +1421,31 @@ fn format_call_indented(callee: &str, args: &[Expr<'_>], indent: usize, first_li
     let base_pad = indent_str(indent);
     let formatted_args = args
         .iter()
-        .map(|arg| format!("{child_pad}{}", format_expr_indented(arg, 0, false, child_indent, child_indent * INDENT_WIDTH)))
+        .enumerate()
+        .map(|(i, arg)| {
+            let comma_width = usize::from(i + 1 < args.len());
+            let value = format_expr_with_suffix_width(arg, 0, false, child_indent, child_indent * INDENT_WIDTH, comma_width);
+            format!("{child_pad}{value}")
+        })
         .collect::<Vec<_>>()
         .join(",\n");
     format!("{callee}(\n{formatted_args}\n{base_pad})")
+}
+
+fn format_index_indented(
+    opening: &str,
+    index: &Expr<'_>,
+    closing: &str,
+    indent: usize,
+    first_line_col: usize,
+    suffix_width: usize,
+) -> String {
+    let inline_index = format_expr(index);
+    if col_after(first_line_col, opening) + inline_index.len() + closing.len() + suffix_width <= MAX_LINE_WIDTH {
+        return format!("{opening}{inline_index}{closing}");
+    }
+    let index = format_expr_indented(index, 0, false, indent + 1, (indent + 1) * INDENT_WIDTH);
+    format!("{opening}\n{}{index}\n{}{closing}", indent_str(indent + 1), indent_str(indent))
 }
 
 fn format_expr(expr: &Expr<'_>) -> String {
@@ -1428,8 +1453,19 @@ fn format_expr(expr: &Expr<'_>) -> String {
 }
 
 fn format_expr_indented(expr: &Expr<'_>, parent_prec: u8, right_child: bool, indent: usize, first_line_col: usize) -> String {
+    format_expr_with_suffix_width(expr, parent_prec, right_child, indent, first_line_col, 0)
+}
+
+fn format_expr_with_suffix_width(
+    expr: &Expr<'_>,
+    parent_prec: u8,
+    right_child: bool,
+    indent: usize,
+    first_line_col: usize,
+    suffix_width: usize,
+) -> String {
     let inline = format_expr_with_prec(expr, parent_prec, right_child);
-    if first_line_col + inline.len() <= MAX_LINE_WIDTH {
+    if first_line_col + inline.len() + suffix_width <= MAX_LINE_WIDTH {
         return inline;
     }
 
@@ -1437,6 +1473,7 @@ fn format_expr_indented(expr: &Expr<'_>, parent_prec: u8, right_child: bool, ind
     let needs_parens = prec < parent_prec || (right_child && prec == parent_prec);
     let inner_indent = if needs_parens { indent + 1 } else { indent };
     let inner_col = if needs_parens { inner_indent * INDENT_WIDTH } else { first_line_col };
+    let inner_suffix_width = if needs_parens { 0 } else { suffix_width };
 
     let rendered = match &expr.kind {
         ExprKind::StructLiteral { name, fields, .. } if !fields.is_empty() => {
@@ -1456,50 +1493,68 @@ fn format_expr_indented(expr: &Expr<'_>, parent_prec: u8, right_child: bool, ind
         }
         ExprKind::Call { name, args, .. } => {
             if let (Some(type_ref), [source]) = (as_cast_type(name), args.as_slice()) {
-                format!("{} as {}", format_expr_indented(source, PREC_POSTFIX, false, inner_indent, inner_col), type_ref.type_name())
+                let suffix = format!(" as {}", type_ref.type_name());
+                let source = format_expr_with_suffix_width(
+                    source,
+                    PREC_POSTFIX,
+                    false,
+                    inner_indent,
+                    inner_col,
+                    suffix.len() + inner_suffix_width,
+                );
+                format!("{source}{suffix}")
             } else {
-                format_call_indented(name, args, inner_indent, inner_col)
+                format_call_indented(name, args, inner_indent, inner_col, inner_suffix_width)
             }
         }
-        ExprKind::New { name, args, .. } => format_call_indented(&format!("new {name}"), args, inner_indent, inner_col),
+        ExprKind::New { name, args, .. } => {
+            format_call_indented(&format!("new {name}"), args, inner_indent, inner_col, inner_suffix_width)
+        }
         ExprKind::Append { source, args, .. } => {
-            let source_str = format_expr_indented(source, PREC_POSTFIX, false, inner_indent, inner_col);
+            let source_str = format_expr_with_suffix_width(source, PREC_POSTFIX, false, inner_indent, inner_col, ".append(".len());
             let callee = format!("{source_str}.append");
-            format_call_indented(&callee, args, inner_indent, inner_col)
+            format_call_indented(&callee, args, inner_indent, inner_col, inner_suffix_width)
         }
         ExprKind::Slice { source, start, end, .. } => {
-            let source_str = format_expr_indented(source, PREC_POSTFIX, false, inner_indent, inner_col);
+            let source_str = format_expr_with_suffix_width(source, PREC_POSTFIX, false, inner_indent, inner_col, ".slice(".len());
             let callee = format!("{source_str}.slice");
-            format_call_indented(&callee, &[(**start).clone(), (**end).clone()], inner_indent, inner_col)
+            format_call_indented(&callee, &[(**start).clone(), (**end).clone()], inner_indent, inner_col, inner_suffix_width)
         }
         ExprKind::Split { source, index, part, .. } => {
-            let source_str = format_expr_indented(source, PREC_POSTFIX, false, inner_indent, inner_col);
-            let index_str = format_expr_indented(index, 0, false, inner_indent, col_after(inner_col, &source_str) + ".split(".len());
-            format!(
-                "{source_str}.split({index_str}).{}",
-                match part {
-                    SplitPart::Left => 0,
-                    SplitPart::Right => 1,
-                }
-            )
+            let source = format_expr_with_suffix_width(source, PREC_POSTFIX, false, inner_indent, inner_col, ".split(".len());
+            let closing = match part {
+                SplitPart::Left => ").0",
+                SplitPart::Right => ").1",
+            };
+            format_index_indented(&format!("{source}.split("), index, closing, inner_indent, inner_col, inner_suffix_width)
         }
         ExprKind::ArrayIndex { source, index } => {
-            let source_str = format_expr_indented(source, PREC_POSTFIX, false, inner_indent, inner_col);
-            let index_str = format_expr_indented(index, 0, false, inner_indent, col_after(inner_col, &source_str) + 1);
-            format!("{source_str}[{index_str}]")
+            let source = format_expr_with_suffix_width(source, PREC_POSTFIX, false, inner_indent, inner_col, 1);
+            format_index_indented(&format!("{source}["), index, "]", inner_indent, inner_col, inner_suffix_width)
+        }
+        ExprKind::IndexedIntrospection { kind, index, .. } => {
+            let opening = format!("{}[", indexed_introspection_root(*kind));
+            let closing = format!("]{}", indexed_introspection_field(*kind));
+            format_index_indented(&opening, index, &closing, inner_indent, inner_col, inner_suffix_width)
         }
         ExprKind::FieldAccess { source, field, .. } => {
-            format!("{}.{}", format_expr_indented(source, PREC_POSTFIX, false, inner_indent, inner_col), field)
+            let source = format_expr_with_suffix_width(
+                source,
+                PREC_POSTFIX,
+                false,
+                inner_indent,
+                inner_col,
+                field.len() + 1 + inner_suffix_width,
+            );
+            format!("{source}.{field}")
         }
         ExprKind::UnarySuffix { source, kind, .. } => {
-            format!("{}{}", format_expr_indented(source, PREC_POSTFIX, false, inner_indent, inner_col), unary_suffix_str(*kind))
+            let suffix = unary_suffix_str(*kind);
+            let source =
+                format_expr_with_suffix_width(source, PREC_POSTFIX, false, inner_indent, inner_col, suffix.len() + inner_suffix_width);
+            format!("{source}{suffix}")
         }
-        ExprKind::Array { type_ref, values, .. }
-            if !values.is_empty()
-                && !(try_format_byte_array(values).is_some()
-                    && matches!(type_ref.base, TypeBase::Byte)
-                    && type_ref.array_dims.len() == 1) =>
-        {
+        ExprKind::Array { type_ref, values, .. } if !values.is_empty() && byte_array_values(type_ref, values).is_none() => {
             let child_indent = inner_indent + 1;
             let child_pad = indent_str(child_indent);
             let base_pad = indent_str(inner_indent);
@@ -1514,68 +1569,79 @@ fn format_expr_indented(expr: &Expr<'_>, parent_prec: u8, right_child: bool, ind
         }
         ExprKind::Unary { op, expr } => {
             let op_str = unary_op_str(*op);
-            format!("{op_str}{}", format_expr_indented(expr, PREC_UNARY, false, inner_indent, inner_col + op_str.len()))
+            let value =
+                format_expr_with_suffix_width(expr, PREC_UNARY, false, inner_indent, inner_col + op_str.len(), inner_suffix_width);
+            format!("{op_str}{value}")
         }
-        ExprKind::Binary { op, left, right } => {
-            let op_prec = binary_precedence(*op);
-            let op_str = binary_op_str(*op);
-            let cont_indent = inner_indent + 1;
-            let cont_pad = indent_str(cont_indent);
-            let cont_col = cont_indent * INDENT_WIDTH + op_str.len() + 1;
-            if is_associative_binary_op(*op) {
-                let mut operands = Vec::new();
-                collect_binary_chain(expr, *op, &mut operands);
-                let mut out = format_expr_indented(operands[0], op_prec, false, inner_indent, inner_col);
-                for operand in &operands[1..] {
-                    out.push('\n');
-                    out.push_str(&cont_pad);
-                    out.push_str(op_str);
-                    out.push(' ');
-                    out.push_str(&format_expr_indented(operand, op_prec, true, cont_indent, cont_col));
-                }
-                out
-            } else {
-                let left_str = format_expr_indented(left, op_prec, false, inner_indent, inner_col);
-                let right_str = format_expr_indented(right, op_prec, true, cont_indent, cont_col);
-                format!("{left_str}\n{cont_pad}{op_str} {right_str}")
-            }
-        }
+        ExprKind::Binary { op, .. } => format_binary_indented(expr, *op, prec, inner_indent, inner_col, inner_suffix_width),
         ExprKind::Ternary { condition, then_expr, else_expr } => {
             let cont_indent = inner_indent + 1;
             let cont_pad = indent_str(cont_indent);
             let cont_col = cont_indent * INDENT_WIDTH + 2;
             let cond_str = format_expr_indented(condition, binary_precedence(BinaryOp::Or), false, inner_indent, inner_col);
             let then_str = format_expr_indented(then_expr, 0, false, cont_indent, cont_col);
-            let else_str = format_expr_indented(else_expr, prec, false, cont_indent, cont_col);
+            let else_str = format_expr_with_suffix_width(else_expr, prec, false, cont_indent, cont_col, inner_suffix_width);
             format!("{cond_str}\n{cont_pad}? {then_str}\n{cont_pad}: {else_str}")
         }
         _ => return inline,
     };
 
-    if needs_parens {
-        if rendered.contains('\n') {
-            format!("(\n{}{rendered}\n{})", indent_str(inner_indent), indent_str(indent))
-        } else {
-            format!("({rendered})")
-        }
-    } else {
-        rendered
-    }
+    if needs_parens { format!("(\n{}{rendered}\n{})", indent_str(inner_indent), indent_str(indent)) } else { rendered }
 }
 
 fn is_associative_binary_op(op: BinaryOp) -> bool {
     matches!(op, BinaryOp::Or | BinaryOp::And | BinaryOp::BitOr | BinaryOp::BitXor | BinaryOp::BitAnd | BinaryOp::Add | BinaryOp::Mul)
 }
 
-fn collect_binary_chain<'a, 'i>(expr: &'a Expr<'i>, op: BinaryOp, out: &mut Vec<&'a Expr<'i>>) {
-    if let ExprKind::Binary { op: child_op, left, right } = &expr.kind
-        && *child_op == op
+fn binary_left_chain<'a, 'i>(mut expr: &'a Expr<'i>, prec: u8) -> (&'a Expr<'i>, Vec<(BinaryOp, &'a Expr<'i>)>) {
+    let mut tail = Vec::new();
+    while let ExprKind::Binary { op, left, right } = &expr.kind
+        && binary_precedence(*op) == prec
     {
-        collect_binary_chain(left, op, out);
-        out.push(right);
-    } else {
-        out.push(expr);
+        tail.push((*op, right.as_ref()));
+        expr = left;
     }
+    (expr, tail)
+}
+
+fn format_binary_indented(
+    expr: &Expr<'_>,
+    root_op: BinaryOp,
+    prec: u8,
+    indent: usize,
+    first_line_col: usize,
+    suffix_width: usize,
+) -> String {
+    let (head, tail) = binary_left_chain(expr, prec);
+    let mut out = format_expr_indented(head, prec, false, indent, first_line_col);
+    // Keep a fitting prefix when the outermost operator is non-associative. The right operands
+    // still use equal-precedence parentheses to preserve the AST.
+    let mut wrap = is_associative_binary_op(root_op) || out.contains('\n');
+    let cont_indent = indent + 1;
+    let cont_pad = indent_str(cont_indent);
+    let last = tail.len() - 1;
+    for (i, (op, operand)) in tail.into_iter().rev().enumerate() {
+        let op = binary_op_str(op);
+        let operand_suffix_width = if i == last { suffix_width } else { 0 };
+        if !wrap {
+            let inline = format_expr_with_prec(operand, prec, true);
+            if first_line_col + out.len() + op.len() + 2 + inline.len() + operand_suffix_width <= MAX_LINE_WIDTH {
+                out.push(' ');
+                out.push_str(op);
+                out.push(' ');
+                out.push_str(&inline);
+                continue;
+            }
+            wrap = true;
+        }
+        out.push('\n');
+        out.push_str(&cont_pad);
+        out.push_str(op);
+        out.push(' ');
+        let col = cont_pad.len() + op.len() + 1;
+        out.push_str(&format_expr_with_suffix_width(operand, prec, true, cont_indent, col, operand_suffix_width));
+    }
+    out
 }
 
 fn format_expr_with_prec(expr: &Expr<'_>, parent_prec: u8, right_child: bool) -> String {
@@ -1618,12 +1684,17 @@ fn format_expr_with_prec(expr: &Expr<'_>, parent_prec: u8, right_child: bool) ->
             format!("{}[{}]", format_expr_with_prec(source, PREC_POSTFIX, false), format_expr(index))
         }
         ExprKind::Unary { op, expr } => format!("{}{}", unary_op_str(*op), format_expr_with_prec(expr, PREC_UNARY, false)),
-        ExprKind::Binary { op, left, right } => format!(
-            "{} {} {}",
-            format_expr_with_prec(left, binary_precedence(*op), false),
-            binary_op_str(*op),
-            format_expr_with_prec(right, binary_precedence(*op), true)
-        ),
+        ExprKind::Binary { .. } => {
+            let (head, tail) = binary_left_chain(expr, prec);
+            let mut out = format_expr_with_prec(head, prec, false);
+            for (op, operand) in tail.into_iter().rev() {
+                out.push(' ');
+                out.push_str(binary_op_str(op));
+                out.push(' ');
+                out.push_str(&format_expr_with_prec(operand, prec, true));
+            }
+            out
+        }
         ExprKind::Ternary { condition, then_expr, else_expr } => format!(
             "{} ? {} : {}",
             format_expr_with_prec(condition, binary_precedence(BinaryOp::Or), false),
@@ -1648,10 +1719,7 @@ fn format_expr_with_prec(expr: &Expr<'_>, parent_prec: u8, right_child: bool) ->
 }
 
 fn format_array(type_ref: &TypeRef, items: &[Expr<'_>]) -> String {
-    if let Some(bytes) = try_format_byte_array(items)
-        && matches!(type_ref.base, TypeBase::Byte)
-        && type_ref.array_dims.len() == 1
-    {
+    if let Some(bytes) = byte_array_values(type_ref, items) {
         let mut hex = String::from("0x");
         for byte in bytes {
             hex.push_str(&format!("{byte:02x}"));
@@ -1661,7 +1729,10 @@ fn format_array(type_ref: &TypeRef, items: &[Expr<'_>]) -> String {
     format!("{}{{{}}}", type_ref.type_name(), format_expr_list(items))
 }
 
-fn try_format_byte_array(items: &[Expr<'_>]) -> Option<Vec<u8>> {
+fn byte_array_values(type_ref: &TypeRef, items: &[Expr<'_>]) -> Option<Vec<u8>> {
+    if !matches!(type_ref.base, TypeBase::Byte) || type_ref.array_dims.len() != 1 {
+        return None;
+    }
     items
         .iter()
         .map(|item| match item.kind {

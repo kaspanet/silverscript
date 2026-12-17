@@ -1,6 +1,6 @@
 use silverscript_lang::ast::{
-    AstComment, CommentAnchor, Expr, ExprKind, Span, StatementStep, format_contract_ast, format_contract_ast_with_comments,
-    parse_contract_ast, parse_expression_ast,
+    AstComment, CommentAnchor, ContractAst, Expr, ExprKind, Span, StatementStep, format_contract_ast,
+    format_contract_ast_with_comments, parse_contract_ast, parse_expression_ast,
 };
 use silverscript_lang::compiler::{CompileOptions, compile_contract, compile_contract_ast, sil_abi_artifact_from_compiled};
 
@@ -601,4 +601,69 @@ fn wraps_long_initializer_after_equals_without_splitting_the_literal() {
     let direct = compile_contract_ast(&ast, &[], CompileOptions::default()).expect("original AST compiles");
     let round_tripped = compile_contract_ast(&reparsed, &[], CompileOptions::default()).expect("wrapped AST compiles");
     assert_eq!(round_tripped.bytecode, direct.bytecode);
+}
+
+#[test]
+fn formats_long_left_associated_arithmetic_on_a_two_mib_stack() {
+    for (op, mixed_op) in [("-", "+"), ("/", "*")] {
+        let chain = format!(" {op} 1").repeat(400);
+        let source =
+            format!("contract Chains() {{ entry main(int start) {{ int result = start{chain} {mixed_op} 2 {op} (3 {op} 4); }} }}");
+        let ast = parse_contract_ast(&source).expect("chain parses");
+        let formatted = std::thread::scope(|scope| {
+            std::thread::Builder::new()
+                .stack_size(2 * 1024 * 1024)
+                .spawn_scoped(scope, || format_contract_ast(&ast))
+                .expect("spawn formatter")
+                .join()
+                .expect("formatting succeeds")
+        });
+
+        assert!(formatted.lines().all(|line| line.len() <= 100), "{formatted}");
+        assert_eq!(formatted.split_ascii_whitespace().collect::<String>(), source.split_ascii_whitespace().collect::<String>());
+        let reparsed = parse_contract_ast(&formatted).expect("formatted chain reparses");
+        assert_eq!(format_contract_ast(&reparsed), formatted);
+    }
+}
+
+fn assert_wraps_within_width(source: &str, expected: &str) {
+    let ast = parse_contract_ast(source).expect("parse succeeds");
+    let formatted = format_contract_ast(&ast);
+    assert!(formatted.contains(expected), "{formatted}");
+    assert!(formatted.lines().all(|line| line.len() <= 100), "{formatted}");
+    let reparsed = parse_contract_ast(&formatted).expect("formatted contract reparses");
+    assert_eq!(format_contract_ast(&reparsed), formatted);
+    let original: ContractAst<'static> = serde_json::from_value(serde_json::to_value(ast).unwrap()).unwrap();
+    let reparsed: ContractAst<'static> = serde_json::from_value(serde_json::to_value(reparsed).unwrap()).unwrap();
+    assert_eq!(reparsed, original, "{formatted}");
+}
+
+#[test]
+fn retries_assignment_when_the_wrapped_value_starts_past_the_line_limit() {
+    let hex = "ab".repeat(32);
+    let source =
+        format!("contract Digest() {{ entry main(byte[32] data) {{ bool matches_template_digest = byte[32](0x{hex}) == data; }} }}");
+    assert_wraps_within_width(&source, &format!("bool matches_template_digest =\n            byte[32](0x{hex}) == data;"));
+}
+
+#[test]
+fn wraps_indexes_at_opening_delimiters() {
+    let condition = "message_payload_with_signature.split(number_of_bytes_in_message_before_signature).1.length >= 0";
+    let indexed = "encoded_signature_bytes_for_the_current_message_payload[number_of_bytes_in_message_before_signature]";
+    let output_index = "current_transaction_output_index + number_of_earlier_transactions_in_block * number_of_payouts";
+    for (expr, expected) in [
+        (condition.to_string(), ".split(\n                number_of_bytes_in_message_before_signature\n            ).1.length"),
+        (format!("{indexed} >= 0"), "encoded_signature_bytes_for_the_current_message_payload[\n"),
+        (format!("tx.outputs[{output_index}].value >= 0"), "tx.outputs[\n"),
+    ] {
+        let source = format!("contract Indexes() {{ entry main() {{ require({expr}); }} }}");
+        assert_wraps_within_width(&source, expected);
+    }
+}
+
+#[test]
+fn reserves_column_for_call_statement_terminator() {
+    let message = "x".repeat(77);
+    let source = format!("contract Log() {{ entry main() {{ console.log(\"{message}\"); }} }}");
+    assert_wraps_within_width(&source, &format!("console.log(\n            \"{message}\"\n        );"));
 }
