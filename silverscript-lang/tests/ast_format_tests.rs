@@ -1,4 +1,7 @@
-use silverscript_lang::ast::{Expr, ExprKind, Span, format_contract_ast, parse_contract_ast, parse_expression_ast};
+use silverscript_lang::ast::{
+    AstComment, CommentAnchor, ContractAst, Expr, ExprKind, Span, StatementStep, format_contract_ast,
+    format_contract_ast_with_comments, parse_contract_ast, parse_expression_ast,
+};
 use silverscript_lang::compiler::{CompileOptions, compile_contract, compile_contract_ast, sil_abi_artifact_from_compiled};
 
 fn assert_compiled_formatted_contract_preserves_ast(source: &str, options: CompileOptions) {
@@ -342,4 +345,325 @@ fn synthetic_items_preserve_ast_vector_order_after_formatting() {
     let round_tripped_artifact =
         sil_abi_artifact_from_compiled(&round_tripped, &[]).expect("formatted and reparsed mixed-source AST artifact builds");
     assert_eq!(direct_artifact, round_tripped_artifact);
+}
+
+#[test]
+fn formats_consecutive_contract_fields_and_constants_without_blank_lines() {
+    let source = r#"contract Compact(int a, int b) {
+    struct Meta {
+        int id;
+    }
+
+    int constant FIRST = 1;
+
+    int constant SECOND = 2;
+
+    int x = a;
+
+    int y = b;
+
+    entry main() {
+        require(x + y == FIRST + SECOND);
+    }
+}
+"#;
+
+    let ast = parse_contract_ast(source).expect("parse succeeds");
+    let formatted = format_contract_ast(&ast);
+    let expected = r#"contract Compact(int a, int b) {
+    struct Meta {
+        int id;
+    }
+
+    int constant FIRST = 1;
+    int constant SECOND = 2;
+
+    int x = a;
+    int y = b;
+
+    entry main() {
+        require(x + y == FIRST + SECOND);
+    }
+}
+"#;
+    assert_eq!(formatted, expected);
+    assert_eq!(format_contract_ast(&parse_contract_ast(&formatted).expect("reparses")), formatted);
+}
+
+#[test]
+fn formats_long_params_calls_struct_literals_and_expressions_multiline() {
+    let source = r#"contract LongFormatting(byte[32] init_world_id, int init_x, int init_y, byte[32] init_occupant_agent_covid, byte[32] init_occupant_agent_type) {
+    struct AgentCapsule {
+        byte[32] world_id;
+        byte[32] agent_id;
+        int x;
+        int y;
+        int energy;
+    }
+
+    byte[32] world_id = init_world_id;
+    int x = init_x;
+    int y = init_y;
+    byte[32] occupant_agent_covid = init_occupant_agent_covid;
+    byte[32] occupant_agent_type = init_occupant_agent_type;
+
+    entry advance(int gen__actor_type_prefix_len, int gen__actor_type_suffix_len, byte[32] gen__remote_agent_next_strategy) {
+        AgentCapsule remote = readInputStateWithTemplate(0, gen__actor_type_prefix_len, gen__actor_type_suffix_len, occupant_agent_type);
+        AgentCapsule next_state = AgentCapsule {world_id: remote.world_id, agent_id: remote.agent_id, x: remote.x + x, y: remote.y + y, energy: remote.energy - 1};
+        bool ok = remote.world_id == world_id && remote.x == x && remote.y == y && remote.energy > 0 && gen__actor_type_prefix_len >= 0;
+        int score = (remote.x - (remote.y - x)) + (gen__actor_type_prefix_len + gen__actor_type_suffix_len + remote.energy + next_state.energy);
+        int chosen = ok ? remote.energy + gen__actor_type_prefix_len + gen__actor_type_suffix_len : next_state.energy + score;
+        if (ok && chosen > 0 && remote.world_id == occupant_agent_covid && remote.agent_id == occupant_agent_type) {
+            validateOutputStateWithInputTemplate(0, next_state, 0, gen__actor_type_prefix_len, gen__actor_type_suffix_len, occupant_agent_type);
+        }
+        require(ok && chosen >= 0 && score >= 0 && gen__remote_agent_next_strategy == occupant_agent_type, "valid transition");
+    }
+}
+"#;
+
+    let ast = parse_contract_ast(source).expect("parse succeeds");
+    let formatted = format_contract_ast(&ast);
+    let reparsed = parse_contract_ast(&formatted).expect("multiline formatted contract reparses");
+
+    assert_eq!(format_contract_ast(&reparsed), formatted, "formatting must be idempotent:\n{formatted}");
+    let original_without_spans: silverscript_lang::ast::ContractAst<'static> =
+        serde_json::from_value(serde_json::to_value(&ast).expect("serialize original")).expect("deserialize original");
+    let reparsed_without_spans: silverscript_lang::ast::ContractAst<'static> =
+        serde_json::from_value(serde_json::to_value(&reparsed).expect("serialize reparsed")).expect("deserialize reparsed");
+    assert_eq!(reparsed_without_spans, original_without_spans, "multiline formatting must preserve exact AST semantics:\n{formatted}");
+    let ctor_args = [vec![1u8; 32].into(), 10.into(), 20.into(), vec![2u8; 32].into(), vec![3u8; 32].into()];
+    let direct = compile_contract_ast(&ast, &ctor_args, CompileOptions::default()).expect("original AST compiles");
+    let round_tripped =
+        compile_contract_ast(&reparsed, &ctor_args, CompileOptions::default()).expect("multiline formatted AST compiles");
+    assert_eq!(round_tripped.bytecode, direct.bytecode);
+    assert!(formatted.contains("contract LongFormatting(\n    byte[32] init_world_id,\n"));
+    assert!(formatted.contains("    entry advance(\n        int gen__actor_type_prefix_len,\n"));
+    assert!(formatted.contains("        AgentCapsule remote = readInputStateWithTemplate(\n            0,\n"));
+    assert!(formatted.contains("        AgentCapsule next_state = AgentCapsule {\n            world_id: remote.world_id,\n"));
+    assert!(formatted.contains("            && remote.x == x\n"));
+    assert!(formatted.contains("            ? remote.energy + gen__actor_type_prefix_len + gen__actor_type_suffix_len\n"));
+    assert!(formatted.contains("        if (\n            ok\n"));
+    assert!(formatted.contains("        require(\n"));
+    assert!(formatted.lines().all(|line| line.len() <= 105), "long lines should be wrapped cleanly:\n{formatted}");
+}
+
+#[test]
+fn formats_contract_ast_with_out_of_band_line_comments() {
+    let source = r#"pragma silverscript ^0.1.0;
+
+contract Commented(int init_a, int init_b) {
+    struct Meta {
+        int id;
+    }
+
+    int constant LIMIT = 3;
+
+    int a = init_a;
+    int b = init_b;
+
+    entry main(int x) {
+        if (x > 0) {
+            require(a + x > 0);
+        } else {
+            for (i, 0, LIMIT, LIMIT) {
+                require(b + i >= 0);
+            }
+        }
+    }
+}
+"#;
+
+    let ast = parse_contract_ast(source).expect("parse succeeds");
+    let comments = vec![
+        AstComment { anchor: CommentAnchor::Contract, text: "Generated header.\nDo not edit by hand.".to_string() },
+        AstComment { anchor: CommentAnchor::Struct(0), text: ":: state layouts".to_string() },
+        AstComment { anchor: CommentAnchor::Constant(0), text: ":: constants".to_string() },
+        AstComment { anchor: CommentAnchor::Fields, text: ":: fields".to_string() },
+        AstComment { anchor: CommentAnchor::Field(1), text: ":: secondary field".to_string() },
+        AstComment { anchor: CommentAnchor::Function(0), text: ":: entrypoints".to_string() },
+        AstComment { anchor: CommentAnchor::Function(0), text: ":: main entry".to_string() },
+        AstComment {
+            anchor: CommentAnchor::Statement { function: 0, path: vec![StatementStep::Body(0)] },
+            text: ":: branch check".to_string(),
+        },
+        AstComment {
+            anchor: CommentAnchor::Statement {
+                function: 0,
+                path: vec![StatementStep::Body(0), StatementStep::Then, StatementStep::Body(0)],
+            },
+            text: ":: positive branch".to_string(),
+        },
+        AstComment {
+            anchor: CommentAnchor::Statement {
+                function: 0,
+                path: vec![StatementStep::Body(0), StatementStep::Else, StatementStep::Body(0), StatementStep::Body(0)],
+            },
+            text: ":: loop body".to_string(),
+        },
+    ];
+
+    let formatted = format_contract_ast_with_comments(&ast, &comments);
+    let expected = r#"pragma silverscript ^0.1.0;
+
+// Generated header.
+// Do not edit by hand.
+contract Commented(int init_a, int init_b) {
+    // :: state layouts
+    struct Meta {
+        int id;
+    }
+
+    // :: constants
+    int constant LIMIT = 3;
+
+    // :: fields
+    int a = init_a;
+
+    // :: secondary field
+    int b = init_b;
+
+    // :: entrypoints
+    // :: main entry
+    entry main(int x) {
+        // :: branch check
+        if (x > 0) {
+            // :: positive branch
+            require(a + x > 0);
+        } else {
+            for (i, 0, LIMIT, LIMIT) {
+                // :: loop body
+                require(b + i >= 0);
+            }
+        }
+    }
+}
+"#;
+    assert_eq!(formatted, expected);
+
+    let reparsed = parse_contract_ast(&formatted).expect("commented contract reparses");
+    let ctor_args = [1.into(), 2.into()];
+    let direct = compile_contract_ast(&ast, &ctor_args, CompileOptions::default()).expect("original AST compiles");
+    let round_tripped = compile_contract_ast(&reparsed, &ctor_args, CompileOptions::default()).expect("commented AST compiles");
+    assert_eq!(round_tripped.bytecode, direct.bytecode);
+}
+
+#[test]
+fn formats_long_prefixed_append_and_slice_within_line_width() {
+    let source = r#"contract PrefixedCalls() {
+    entry main(int[] very_long_accumulator_items_name, int first_extra_value, int second_extra_value, byte[] payload_bytes) {
+        int[] updated_very_long_accumulator_items_name = very_long_accumulator_items_name.append(first_extra_value, second_extra_value);
+        byte[] sliced_payload_segment_value_with_long_name = payload_bytes.slice(first_extra_value, second_extra_value);
+        require(updated_very_long_accumulator_items_name.length > 0 && sliced_payload_segment_value_with_long_name.length >= 0);
+    }
+}
+"#;
+
+    let ast = parse_contract_ast(source).expect("parse succeeds");
+    let formatted = format_contract_ast(&ast);
+
+    assert!(formatted.contains("very_long_accumulator_items_name.append(\n"), "expected wrapped append:\n{formatted}");
+    assert!(formatted.contains("payload_bytes.slice(\n"), "expected wrapped slice:\n{formatted}");
+    for line in formatted.lines() {
+        assert!(line.len() <= 100, "formatted line exceeded 100 columns ({}): {line}", line.len());
+    }
+    let reparsed = parse_contract_ast(&formatted).expect("wrapped append/slice reparses");
+    assert_eq!(format_contract_ast(&reparsed), formatted);
+    let direct = compile_contract_ast(&ast, &[], CompileOptions::default()).expect("original AST compiles");
+    let round_tripped = compile_contract_ast(&reparsed, &[], CompileOptions::default()).expect("wrapped AST compiles");
+    assert_eq!(round_tripped.bytecode, direct.bytecode);
+}
+
+#[test]
+fn wraps_long_initializer_after_equals_without_splitting_the_literal() {
+    let hash = "0123456789abcdef".repeat(4);
+    let source = format!(
+        r#"contract LongInitializer() {{
+    byte[32] constant linked_actor_template_hash_with_a_long_name = byte[32](0x{hash});
+    int constant MIN = 1;
+
+    entry main(int value) {{
+        require(value >= MIN);
+        require(linked_actor_template_hash_with_a_long_name.length == 32);
+    }}
+}}
+"#
+    );
+
+    let ast = parse_contract_ast(&source).expect("parse succeeds");
+    let formatted = format_contract_ast(&ast);
+    let wrapped = format!("    byte[32] constant linked_actor_template_hash_with_a_long_name =\n        byte[32](0x{hash});\n");
+    assert!(formatted.contains(&wrapped), "{formatted}");
+    assert!(formatted.contains("    int constant MIN = 1;\n"));
+    assert!(formatted.lines().all(|line| line.len() <= 100), "{formatted}");
+
+    let reparsed = parse_contract_ast(&formatted).expect("wrapped initializer reparses");
+    assert_eq!(format_contract_ast(&reparsed), formatted);
+    let direct = compile_contract_ast(&ast, &[], CompileOptions::default()).expect("original AST compiles");
+    let round_tripped = compile_contract_ast(&reparsed, &[], CompileOptions::default()).expect("wrapped AST compiles");
+    assert_eq!(round_tripped.bytecode, direct.bytecode);
+}
+
+#[test]
+fn formats_long_left_associated_arithmetic_on_a_two_mib_stack() {
+    for (op, mixed_op) in [("-", "+"), ("/", "*")] {
+        let chain = format!(" {op} 1").repeat(400);
+        let source =
+            format!("contract Chains() {{ entry main(int start) {{ int result = start{chain} {mixed_op} 2 {op} (3 {op} 4); }} }}");
+        let ast = parse_contract_ast(&source).expect("chain parses");
+        let formatted = std::thread::scope(|scope| {
+            std::thread::Builder::new()
+                .stack_size(2 * 1024 * 1024)
+                .spawn_scoped(scope, || format_contract_ast(&ast))
+                .expect("spawn formatter")
+                .join()
+                .expect("formatting succeeds")
+        });
+
+        assert!(formatted.lines().all(|line| line.len() <= 100), "{formatted}");
+        assert_eq!(formatted.split_ascii_whitespace().collect::<String>(), source.split_ascii_whitespace().collect::<String>());
+        let reparsed = parse_contract_ast(&formatted).expect("formatted chain reparses");
+        assert_eq!(format_contract_ast(&reparsed), formatted);
+    }
+}
+
+fn assert_wraps_within_width(source: &str, expected: &str) {
+    let ast = parse_contract_ast(source).expect("parse succeeds");
+    let formatted = format_contract_ast(&ast);
+    assert!(formatted.contains(expected), "{formatted}");
+    assert!(formatted.lines().all(|line| line.len() <= 100), "{formatted}");
+    let reparsed = parse_contract_ast(&formatted).expect("formatted contract reparses");
+    assert_eq!(format_contract_ast(&reparsed), formatted);
+    let original: ContractAst<'static> = serde_json::from_value(serde_json::to_value(ast).unwrap()).unwrap();
+    let reparsed: ContractAst<'static> = serde_json::from_value(serde_json::to_value(reparsed).unwrap()).unwrap();
+    assert_eq!(reparsed, original, "{formatted}");
+}
+
+#[test]
+fn retries_assignment_when_the_wrapped_value_starts_past_the_line_limit() {
+    let hex = "ab".repeat(32);
+    let source =
+        format!("contract Digest() {{ entry main(byte[32] data) {{ bool matches_template_digest = byte[32](0x{hex}) == data; }} }}");
+    assert_wraps_within_width(&source, &format!("bool matches_template_digest =\n            byte[32](0x{hex}) == data;"));
+}
+
+#[test]
+fn wraps_indexes_at_opening_delimiters() {
+    let condition = "message_payload_with_signature.split(number_of_bytes_in_message_before_signature).1.length >= 0";
+    let indexed = "encoded_signature_bytes_for_the_current_message_payload[number_of_bytes_in_message_before_signature]";
+    let output_index = "current_transaction_output_index + number_of_earlier_transactions_in_block * number_of_payouts";
+    for (expr, expected) in [
+        (condition.to_string(), ".split(\n                number_of_bytes_in_message_before_signature\n            ).1.length"),
+        (format!("{indexed} >= 0"), "encoded_signature_bytes_for_the_current_message_payload[\n"),
+        (format!("tx.outputs[{output_index}].value >= 0"), "tx.outputs[\n"),
+    ] {
+        let source = format!("contract Indexes() {{ entry main() {{ require({expr}); }} }}");
+        assert_wraps_within_width(&source, expected);
+    }
+}
+
+#[test]
+fn reserves_column_for_call_statement_terminator() {
+    let message = "x".repeat(77);
+    let source = format!("contract Log() {{ entry main() {{ console.log(\"{message}\"); }} }}");
+    assert_wraps_within_width(&source, &format!("console.log(\n            \"{message}\"\n        );"));
 }
