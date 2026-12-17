@@ -158,7 +158,6 @@ impl Stack {
         &self.main
     }
 
-    #[cfg(test)]
     pub(super) fn alt_len(&self) -> usize {
         self.alt.len()
     }

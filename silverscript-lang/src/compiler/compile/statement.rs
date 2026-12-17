@@ -1,3 +1,9 @@
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use super::home_allocation::FunctionHomes;
+use super::last_read::LastReadDecisions;
+use super::layout_planning::LayoutEventLog;
 use super::*;
 use crate::compiler::builtin_types::{BuiltinReturn, builtin_return};
 
@@ -13,8 +19,8 @@ pub(super) fn compile_entrypoint_function<'i>(
     bytecode_size: Option<i64>,
     struct_array_param_groups: &[Vec<String>],
     debug_recorder: &mut DebugRecorder<'i>,
+    layout: LayoutDirective<'i>,
 ) -> Result<(String, Vec<u8>), CompilerError> {
-    debug_recorder.begin_entrypoint(function, contract_fields, structs)?;
     let mut types = HashMap::new();
     for param in contract_params {
         types.insert(param.name.clone(), param.type_ref.clone());
@@ -26,25 +32,77 @@ pub(super) fn compile_entrypoint_function<'i>(
         types.insert(param.name.clone(), param.type_ref.clone());
     }
 
-    let param_count = function.params.len();
-    let mut stack_bindings = StackBindings::from_depths(
-        function
-            .params
-            .iter()
-            .enumerate()
-            .map(|(index, param)| (param.name.clone(), (param_count - 1 - index) as i64))
-            .collect::<HashMap<_, _>>(),
-    );
-
-    for field in contract_fields {
-        stack_bindings.push_binding(&field.name);
-    }
+    let mut stack_bindings = vanilla_entry_bindings(function, contract_fields);
 
     for field in contract_fields {
         types.insert(field.name.clone(), field.type_ref.clone());
     }
     let mut builder = script_builder();
+    // Both dry passes and a verifying final pass attach the recorder, and
+    // pause it around the param-validation reads exactly like the layout
+    // dry pass: those reads precede the reorder/park point and are excluded
+    // from every projection.
+    type DirectiveParts<'i> =
+        (Option<Rc<RefCell<LayoutEventLog>>>, Option<StackBindings>, Option<Rc<FunctionHomes<'i>>>, Option<Rc<LastReadDecisions>>);
+    let (recorder, apply_layout, homes, last_read): DirectiveParts<'i> = match &layout {
+        LayoutDirective::Record { recorder, apply_layout } => (Some(recorder.clone()), apply_layout.clone(), None, None),
+        LayoutDirective::Apply { target, homes, last_read, verify } => {
+            (verify.clone(), target.clone(), homes.clone(), last_read.clone())
+        }
+    };
+    if let Some(handle) = &recorder {
+        stack_bindings.set_layout_recorder(Some(handle.clone()));
+        handle.borrow_mut().set_paused(true);
+    }
     compile_param_size_validations(function, constants, struct_array_param_groups, &stack_bindings, &mut builder)?;
+    if let Some(handle) = &recorder {
+        handle.borrow_mut().set_paused(false);
+    }
+    // Layout gate, the only one: permute the entry bindings when the
+    // usage-weighted plan projected strict savings (S > C). The decision was
+    // computed once per contract, outside the fixpoint loop.
+    if let Some(target) = &apply_layout {
+        stack_bindings.emit_stack_reordering(target, &mut builder)?;
+        stack_bindings = target.clone();
+    }
+    // Alt-homed entry bindings, in park order (model order at
+    // the gate), feed the debugger's param-slot mappings.
+    let alt_entry_parks: Vec<String> = homes
+        .as_ref()
+        .map(|homes| {
+            stack_bindings
+                .binding_order()
+                .into_iter()
+                .filter(|name| homes.decisions.alts.iter().any(|alt| &alt.binding == name))
+                .collect()
+        })
+        .unwrap_or_default();
+    debug_recorder.begin_entrypoint(function, contract_fields, structs, &alt_entry_parks)?;
+    // Def markers for the entry set, in model order, so the
+    // planning tape and every homes pass record identical Def events.
+    if let Some(handle) = &recorder {
+        let region = handle.borrow().region_path();
+        for name in stack_bindings.binding_order() {
+            let depth = stack_bindings.depth(&name).unwrap_or(0);
+            handle.borrow_mut().record(LayoutEvent {
+                binding: name,
+                depth,
+                actual_bytes: 0,
+                kind: LayoutEventKind::Def,
+                region: region.clone(),
+            });
+        }
+    }
+    // Park the alt-homed entry bindings now that the layout reorder
+    // has settled the entry layout.
+    if let Some(homes) = &homes {
+        stack_bindings.set_homes(Some(homes.decisions.clone()));
+        stack_bindings.park_entry_homes(&mut builder)?;
+    }
+    // Attach the consume-on-last-read plan after the param
+    // validation reads (which it must not count) and the entry parks (which
+    // it composes beside, disjoint by construction).
+    stack_bindings.set_last_read(last_read);
     let mut return_exprs: Vec<Expr> = Vec::new();
 
     let body_len = function.body.len();
@@ -73,25 +131,70 @@ pub(super) fn compile_entrypoint_function<'i>(
 
     let return_count = return_exprs.len();
     if return_count == 0 {
+        // Still-parked homes die here (FromAlt+Drop); fused homes are
+        // already unparked. Deaths of main-model bindings tape as events so
+        // the planner prices the return path.
+        stack_bindings.emit_alt_home_cleanups(&mut builder)?;
         for _ in 0..stack_bindings.len() {
+            let name = stack_bindings.binding_order()[0].clone();
+            let start = builder.script().len();
             builder.add_op(OpDrop)?;
+            stack_bindings.record_death(&name, 0, (builder.script().len() - start) as u64);
+            stack_bindings.remove_binding(&name);
         }
         builder.add_op(OpTrue)?;
     } else {
-        let env = ExprEnv { constants, stack_bindings: &stack_bindings, types: &types, bytecode_size, contract_constants: constants };
+        let env = ExprEnv {
+            constants,
+            stack_bindings: &stack_bindings,
+            types: &types,
+            bytecode_size,
+            contract_constants: constants,
+            consume_binding: None,
+        };
         let mut emitter = ScriptEmitter::new(&mut builder, 0);
         for (expr, expected_type) in return_exprs.iter().zip(&function.return_types) {
             compile_expr(expr, Some(expected_type), &env, &mut emitter)?;
         }
+        let mut roll_bytes: Option<u64> = None;
         for _ in 0..stack_bindings.len() {
+            let name = stack_bindings.binding_order()[0].clone();
+            let start = builder.script().len();
             builder.add_i64(return_count as i64)?;
             builder.add_op(OpRoll)?;
             builder.add_op(OpDrop)?;
+            let bytes = (builder.script().len() - start) as u64;
+            stack_bindings.record_death(&name, return_count as i64, roll_bytes.unwrap_or(bytes));
+            roll_bytes = roll_bytes.or(Some(bytes));
+            stack_bindings.remove_binding(&name);
         }
+        stack_bindings.emit_alt_home_cleanups(&mut builder)?;
     }
+    debug_assert_eq!(stack_bindings.alt_len(), 0, "every parked home must be dead at body end");
     let bytecode = builder.drain();
     debug_recorder.finish_entrypoint(bytecode.len());
     Ok((function.name.clone(), bytecode))
+}
+
+/// Vanilla entry layout: entry params in reverse declaration order (last
+/// param shallowest) with contract fields pushed above them in declaration
+/// order, so the first field ends up deepest. Shared by the entrypoint
+/// compiler and the layout dry pass so the two cannot drift apart.
+pub(super) fn vanilla_entry_bindings<'i>(function: &FunctionAst<'i>, contract_fields: &[ContractFieldAst<'i>]) -> StackBindings {
+    let param_count = function.params.len();
+    let mut stack_bindings = StackBindings::from_depths(
+        function
+            .params
+            .iter()
+            .enumerate()
+            .map(|(index, param)| (param.name.clone(), (param_count - 1 - index) as i64))
+            .collect::<HashMap<_, _>>(),
+    );
+
+    for field in contract_fields {
+        stack_bindings.push_binding(&field.name);
+    }
+    stack_bindings
 }
 
 fn compile_param_size_validations<'i>(
@@ -269,9 +372,32 @@ impl<'a, 'i> CompileStatementContext<'a, 'i> {
             types: self.types,
             bytecode_size: self.bytecode_size,
             contract_constants: self.contract_constants,
+            consume_binding: None,
         };
         let mut emitter = ScriptEmitter::new(self.builder, 0);
         super::compile_expr(expr, expected_type, &env, &mut emitter)
+    }
+
+    /// Consume mode: compiles `expr` with `consume_name`'s rolled
+    /// slot available for an in-place read. Returns whether the consume fired;
+    /// the caller owes the vanilla rebind cleanup when it did not.
+    fn compile_expr_consuming(
+        &mut self,
+        expr: &Expr<'i>,
+        expected_type: Option<&TypeRef>,
+        consume_name: &str,
+    ) -> Result<bool, CompilerError> {
+        let env = ExprEnv {
+            constants: self.contract_constants,
+            stack_bindings: self.stack_bindings,
+            types: self.types,
+            bytecode_size: self.bytecode_size,
+            contract_constants: self.contract_constants,
+            consume_binding: Some(consume_name),
+        };
+        let mut emitter = ScriptEmitter::new(self.builder, 0);
+        super::compile_expr(expr, expected_type, &env, &mut emitter)?;
+        Ok(emitter.consumed_in_place())
     }
 
     fn compile_void_builtin_call(&mut self, name: &str, args: &[Expr<'i>]) -> Result<(), CompilerError> {
@@ -281,6 +407,7 @@ impl<'a, 'i> CompileStatementContext<'a, 'i> {
             types: self.types,
             bytecode_size: self.bytecode_size,
             contract_constants: self.contract_constants,
+            consume_binding: None,
         };
         let mut emitter = ScriptEmitter::new(self.builder, 0);
         super::compile_void_builtin_call(name, args, &env, &mut emitter)
@@ -333,6 +460,14 @@ fn compile_stack_variable_definition<'i>(
         return Err(CompilerError::Unsupported(format!("variable '{}' is already defined", name)));
     }
 
+    // Rematerialized home: the binding never gets a slot. Reads resolve
+    // through the constants overlay and re-push the initializer per use, so
+    // there is nothing to drop at scope end either.
+    if ctx.stack_bindings.is_remat(name) {
+        ctx.types.insert(name.to_string(), type_ref.clone());
+        return Ok(Vec::new());
+    }
+
     // Depth is zero-based: 244 bindings occupy depths 0..=243. Adding
     // another would place the deepest binding at the invalid depth 244.
     let binding_count = checked_add(ctx.stack_bindings.len(), 1)?;
@@ -345,8 +480,15 @@ fn compile_stack_variable_definition<'i>(
     }
 
     ctx.types.insert(name.to_string(), type_ref.clone());
+    let initializer_start = ctx.builder.script().len();
     ctx.compile_expr(&expr, Some(&type_ref))?;
-    ctx.stack_bindings.push_binding(name);
+    let initializer_bytes = (ctx.builder.script().len() - initializer_start) as u64;
+    ctx.stack_bindings.record_def(name, initializer_bytes);
+    if ctx.stack_bindings.is_alt_home(name) {
+        ctx.stack_bindings.park_let_binding(name, ctx.builder)?;
+    } else {
+        ctx.stack_bindings.push_binding(name);
+    }
     Ok(vec![name.to_string()])
 }
 
@@ -532,12 +674,73 @@ fn compile_assign_statement<'i>(
         }
 
         let expected_type = type_ref.clone();
+        if rhs_consumes_in_place(expr, name) {
+            // Consume-on-rebind: roll the old value to the top and let the leftmost RHS
+            // read consume that slot, so the rebind needs no cleanup pair.
+            ctx.stack_bindings.emit_move_binding_to_top(name, ctx.builder)?;
+            let consumed = ctx.compile_expr_consuming(expr, Some(&expected_type), name)?;
+            if !consumed {
+                // Safety net for predicate misses: the read did not compile
+                // first, so clean up like the vanilla path.
+                ctx.stack_bindings.emit_update_stack_for_rebinding(name, ctx.builder)?;
+            }
+            return Ok(Vec::new());
+        }
+
         ctx.compile_expr(expr, Some(&expected_type))?;
         ctx.stack_bindings.emit_update_stack_for_rebinding(name, ctx.builder)?;
         return Ok(Vec::new());
     }
 
     Err(CompilerError::UndefinedIdentifier(name.to_string()))
+}
+
+/// Consume predicate: `name` occurs exactly once in the
+/// RHS, that occurrence is the leftmost value compiled (nothing is emitted
+/// before it), and no ternary is reachable anywhere in the RHS.
+fn rhs_consumes_in_place<'i>(rhs: &Expr<'i>, name: &str) -> bool {
+    count_identifier_occurrences(rhs, name) == 1 && !contains_ternary(rhs) && leftmost_compiled_read_is(rhs, name)
+}
+
+/// Whether any ternary is reachable in the tree: a ternary compiles both
+/// arms with set/else-jump interleaving, so no read inside it can be
+/// guaranteed leftmost.
+fn contains_ternary(expr: &Expr<'_>) -> bool {
+    let mut found = false;
+    visit_subexprs(expr, &mut |sub| found |= matches!(sub.kind, ExprKind::Ternary { .. }));
+    found
+}
+
+/// True when the single `name` occurrence is the first value the compiler
+/// emits on the RHS: at every node on the path, the occurrence lives in the
+/// child that compiles first, and that node emits nothing before its children.
+/// Only node kinds with both guarantees are descended into; everything else
+/// (ternary, `.length` which may skip the read, constructors that pre-emit,
+/// rebuilt builtin arguments) disqualifies.
+fn leftmost_compiled_read_is<'i>(expr: &Expr<'i>, name: &str) -> bool {
+    let first_child = match &expr.kind {
+        ExprKind::Identifier(n) => return n == name,
+        ExprKind::Binary { left, .. } => left,
+        ExprKind::Unary { expr, .. } => return leftmost_compiled_read_is(expr, name),
+        ExprKind::Call { args, .. } => {
+            // Assumes calls emit arguments left-to-right, which some
+            // builtins violate (g16.verify interleaves pushes). Safe: the
+            // consume only fires at emitter depth 0 (compile_identifier_expr),
+            // so a pre-emitting builtin leaves it unmarked and the vanilla
+            // cleanup runs instead.
+            return args
+                .first()
+                .is_some_and(|arg| count_identifier_occurrences(arg, name) == 1 && leftmost_compiled_read_is(arg, name));
+        }
+        ExprKind::Array { values, .. } => {
+            return values
+                .first()
+                .is_some_and(|value| count_identifier_occurrences(value, name) == 1 && leftmost_compiled_read_is(value, name));
+        }
+        ExprKind::Split { source, .. } | ExprKind::Slice { source, .. } | ExprKind::ArrayIndex { source, .. } => source,
+        _ => return false,
+    };
+    count_identifier_occurrences(first_child, name) == 1 && leftmost_compiled_read_is(first_child, name)
 }
 
 fn compile_console_statement() -> Result<Vec<String>, CompilerError> {
@@ -717,13 +920,17 @@ fn compile_if_statement<'i>(
 
     let mut then_types = (*ctx.types).clone();
     let mut then_stack_bindings = original_stack_bindings.clone();
+    ctx.stack_bindings.push_layout_region();
     compile_block(&mut ctx.with_types_and_stack_bindings(&mut then_types, &mut then_stack_bindings), then_branch)?;
+    ctx.stack_bindings.pop_layout_region();
 
     if let Some(else_branch) = else_branch {
         ctx.builder.add_op(OpElse)?;
         let mut else_types = (*ctx.types).clone();
         let mut else_stack_bindings = original_stack_bindings.clone();
+        ctx.stack_bindings.push_layout_region();
         compile_block(&mut ctx.with_types_and_stack_bindings(&mut else_types, &mut else_stack_bindings), else_branch)?;
+        ctx.stack_bindings.pop_layout_region();
         else_stack_bindings.emit_stack_reordering(&then_stack_bindings, ctx.builder)?;
         *ctx.stack_bindings = then_stack_bindings;
     } else {

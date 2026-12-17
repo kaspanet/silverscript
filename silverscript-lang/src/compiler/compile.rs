@@ -6,6 +6,7 @@ use super::stack_bindings::StackBindings;
 use super::static_check::{static_check_contract, validate_constructor_argument, validate_declaration_names};
 use super::ternary::lower_ternaries;
 use super::*;
+use indexmap::IndexMap;
 use kaspa_consensus_core::config::params::MAINNET_PARAMS;
 use kaspa_consensus_core::hashing::sighash::SigHashReusedValuesUnsync;
 use kaspa_consensus_core::tx::PopulatedTransaction;
@@ -14,12 +15,16 @@ use kaspa_txscript::script_builder::ScriptBuilder;
 use kaspa_txscript::serialize_i64;
 use kaspa_txscript::{EngineFlags, MAX_OPS_PER_SCRIPT, MAX_SCRIPTS_SIZE, MAX_STACK_SIZE, NO_COST_OPCODE, parse_script};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::rc::Rc;
 
 mod analysis;
 mod const_eval;
 mod emitter;
 mod expression;
 mod helpers;
+pub(in crate::compiler) mod home_allocation;
+pub(in crate::compiler) mod last_read;
+pub(in crate::compiler) mod layout_planning;
 mod stack_analysis;
 mod state;
 mod statement;
@@ -30,6 +35,9 @@ use emitter::*;
 use expression::*;
 pub(super) use helpers::encode_array_literal;
 use helpers::*;
+use home_allocation::*;
+use last_read::*;
+use layout_planning::*;
 use state::*;
 pub(super) use state::{encoded_state_len_for_layout_field_types, encoded_type_chunk_size, read_input_state_field_expr_symbolic};
 use statement::*;
@@ -103,6 +111,37 @@ pub(super) fn compile_contract_impl<'i>(
 
     let mut bytecode_size = if uses_bytecode_size { Some(100i64) } else { None };
 
+    // All three passes plan once per contract, outside the fixpoint loop:
+    // layout ordering, then home allocation, then consume-on-last-read.
+    // Debug recording opts out of the last two (consumed and parked values
+    // vanish mid-body, which debugger snapshots cannot describe), except
+    // under SILVERSCRIPT_DEBUG_FORCE_HOMES for debug-info tests.
+    let layout_order_plans =
+        plan_entry_layouts(&lowered_contract, &lowered_constants, bytecode_size, &structs, &struct_array_param_groups)?;
+    let entry_layout_plans = if options.record_debug_infos && std::env::var("SILVERSCRIPT_DEBUG_FORCE_HOMES").is_err() {
+        layout_order_plans
+            .into_iter()
+            .map(|(name, plan)| (name, EntryLayoutPlan { target: plan.target, homes: None, last_read: None }))
+            .collect::<IndexMap<_, _>>()
+    } else {
+        let homed_plans = plan_home_allocation(
+            &lowered_contract,
+            &lowered_constants,
+            bytecode_size,
+            &structs,
+            &struct_array_param_groups,
+            layout_order_plans,
+        )?;
+        plan_last_read_consumption(
+            &lowered_contract,
+            &lowered_constants,
+            bytecode_size,
+            &structs,
+            &struct_array_param_groups,
+            homed_plans,
+        )?
+    };
+
     for _ in 0..32 {
         debug_recorder.record_contract_scope(&inline_lowered_contract, constructor_args, &structs)?;
 
@@ -113,6 +152,7 @@ pub(super) fn compile_contract_impl<'i>(
             &dispatches,
             &structs,
             &struct_array_param_groups,
+            &entry_layout_plans,
             &mut debug_recorder,
         )?;
 
@@ -286,6 +326,7 @@ fn compile_contract_bytecode_iteration<'i>(
     dispatches: &[EntrypointDispatch],
     structs: &StructRegistry,
     struct_array_param_groups: &StructArrayParamGroups,
+    entry_layout_plans: &IndexMap<String, EntryLayoutPlan<'i>>,
     debug_recorder: &mut DebugRecorder<'i>,
 ) -> Result<(Vec<u8>, CompiledStateLayout), CompilerError> {
     let (_contract_fields, state_push_bytecode) = compile_contract_fields(&lowered_contract.fields, lowered_constants)?;
@@ -304,6 +345,7 @@ fn compile_contract_bytecode_iteration<'i>(
         structs,
         struct_array_param_groups,
         bytecode_size,
+        entry_layout_plans,
         debug_recorder,
     )?;
     let bytecode = build_contract_bytecode(debug_recorder, &state_push_bytecode, &compiled_entrypoints, dispatches)?;
@@ -326,22 +368,34 @@ fn compile_entrypoint_bytecodes<'i>(
     structs: &StructRegistry,
     struct_array_param_groups: &StructArrayParamGroups,
     bytecode_size: Option<i64>,
+    entry_layout_plans: &IndexMap<String, EntryLayoutPlan<'i>>,
     debug_recorder: &mut DebugRecorder<'i>,
 ) -> Result<Vec<(String, Vec<u8>)>, CompilerError> {
     let mut compiled_entrypoints = Vec::new();
     for func in &lowered_contract.functions {
         if func.entrypoint {
+            let plan = entry_layout_plans.get(&func.name);
+            // Remat homes read through a per-function constants overlay;
+            // every other function keeps the shared constants map.
+            let constants: &HashMap<String, Expr<'i>> =
+                plan.and_then(|plan| plan.homes.as_ref()).and_then(|homes| homes.remat_overlay.as_ref()).unwrap_or(lowered_constants);
             let compiled = compile_entrypoint_function(
                 func,
                 &lowered_contract.params,
                 &lowered_contract.fields,
                 &lowered_contract.constants,
                 state_end,
-                lowered_constants,
+                constants,
                 structs,
                 bytecode_size,
                 struct_array_param_groups.get(&func.name).map(Vec::as_slice).unwrap_or_default(),
                 debug_recorder,
+                LayoutDirective::Apply {
+                    target: plan.and_then(|plan| plan.target.clone()),
+                    homes: plan.and_then(|plan| plan.homes.as_ref().map(|homes| Rc::new(homes.clone()))),
+                    last_read: plan.and_then(|plan| plan.last_read.clone()),
+                    verify: None,
+                },
             )?;
             compiled_entrypoints.push(compiled);
         }
@@ -425,7 +479,14 @@ pub fn compile_debug_expr<'i>(
     let expr = lower_array_append_expr(expr, types, constants)?;
     let type_ref = infer_expr_type(&expr, constants, types)?;
     let stack_bindings = StackBindings::from_depths(stack_bindings.clone());
-    let env = ExprEnv { constants, stack_bindings: &stack_bindings, types, bytecode_size: None, contract_constants: &empty_constants };
+    let env = ExprEnv {
+        constants,
+        stack_bindings: &stack_bindings,
+        types,
+        bytecode_size: None,
+        contract_constants: &empty_constants,
+        consume_binding: None,
+    };
     let mut emitter = ScriptEmitter::new(&mut builder, 0);
     compile_expr(&expr, Some(&type_ref), &env, &mut emitter)?;
     Ok((builder.drain(), type_ref.type_name()))

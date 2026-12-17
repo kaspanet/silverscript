@@ -30,6 +30,10 @@ pub(super) struct ExprEnv<'a, 'i> {
     pub types: &'a TypeMap,
     pub bytecode_size: Option<i64>,
     pub contract_constants: &'a HashMap<String, Expr<'i>>,
+    /// Consume-on-rebind mode: when set, reading this binding with no transient
+    /// values above the binding region consumes the binding's own (already
+    /// rolled-to-top) slot instead of emitting a pick.
+    pub consume_binding: Option<&'a str>,
 }
 
 pub(super) fn compile_expr<'i>(
@@ -42,8 +46,9 @@ pub(super) fn compile_expr<'i>(
     let mut visiting = HashSet::new();
     let mut ctx = CompileExprContext { env, emitter, visiting: &mut visiting };
     compile_expr_with_context(&mut ctx, expr, expected_type)?;
+    let consumed = i64::from(ctx.emitter.consumed_in_place());
     assert!(
-        ctx.emitter.stack_depth() == initial_depth + 1,
+        ctx.emitter.stack_depth() + consumed == initial_depth + 1,
         "expression compilation should leave exactly one additional value on the stack"
     );
     Ok(())
@@ -245,6 +250,18 @@ fn compile_identifier_expr<'i>(
         return Err(CompilerError::CyclicIdentifier(name.to_string()));
     }
 
+    // Consume-on-rebind mode: the binding was rolled to the top before the RHS
+    // started compiling and no transient value sits above it, so the read can
+    // claim that very slot as its produced value without emitting anything.
+    if ctx.env.consume_binding.is_some_and(|consume| consume == name)
+        && ctx.emitter.stack_depth() == 0
+        && ctx.env.stack_bindings.contains(name)
+    {
+        ctx.emitter.mark_consumed_in_place();
+        ctx.visiting.remove(name);
+        return Ok(());
+    }
+
     // This will be false if the identifier is a constant that is not stored on the stack.
     let copied_to_stack_top = {
         let (builder, stack_depth) = ctx.emitter.parts();
@@ -280,10 +297,14 @@ fn compile_ternary_expr<'i>(
         Some(type_ref) => Some(type_ref.clone()),
         None => Some(infer_expr_type(then_expr, ctx.env.constants, ctx.env.types)?),
     };
+    ctx.env.stack_bindings.push_layout_region();
     compile_expr_with_context(ctx, then_expr, branch_type.as_ref())?;
+    ctx.env.stack_bindings.pop_layout_region();
     ctx.emit_op(OpElse, 0)?;
     ctx.emitter.set_stack_depth(depth_before);
+    ctx.env.stack_bindings.push_layout_region();
     compile_expr_with_context(ctx, else_expr, branch_type.as_ref())?;
+    ctx.env.stack_bindings.pop_layout_region();
     ctx.emit_op(OpEndIf, 0)?;
     ctx.emitter.set_stack_depth(depth_before + 1);
     Ok(())
@@ -349,6 +370,139 @@ fn compile_unary_expr<'i>(ctx: &mut CompileExprContext<'_, '_, 'i>, op: UnaryOp,
     Ok(())
 }
 
+/// Visits every subexpression of `expr` (including `expr` itself), parents
+/// before children. The match is exhaustive so a new `ExprKind` variant
+/// fails to compile here instead of silently skipping nodes the codegen
+/// predicates below reason about.
+pub(super) fn visit_subexprs(expr: &Expr<'_>, f: &mut impl FnMut(&Expr<'_>)) {
+    f(expr);
+    let children: Vec<&Expr<'_>> = match &expr.kind {
+        ExprKind::Int(_)
+        | ExprKind::Temporal(_)
+        | ExprKind::Bool(_)
+        | ExprKind::Byte(_)
+        | ExprKind::String(_)
+        | ExprKind::DateLiteral(_)
+        | ExprKind::NumberWithUnit { .. }
+        | ExprKind::Introspection(_)
+        | ExprKind::Identifier(_) => Vec::new(),
+        ExprKind::Ternary { condition, then_expr, else_expr } => vec![&**condition, &**then_expr, &**else_expr],
+        ExprKind::Call { args, .. } | ExprKind::New { args, .. } => args.iter().collect(),
+        ExprKind::Append { source, args, .. } => std::iter::once(&**source).chain(args.iter()).collect(),
+        ExprKind::Unary { expr, .. } | ExprKind::UnarySuffix { source: expr, .. } => vec![&**expr],
+        ExprKind::Binary { left, right, .. } | ExprKind::ArrayIndex { source: left, index: right } => vec![&**left, &**right],
+        ExprKind::Slice { source, start, end, .. } => vec![&**source, &**start, &**end],
+        ExprKind::Split { source, index, .. } => vec![&**source, &**index],
+        ExprKind::Array { values, .. } => values.iter().collect(),
+        ExprKind::IndexedIntrospection { index, .. } => vec![&**index],
+        ExprKind::StructLiteral { fields, .. } => fields.iter().map(|field| &field.expr).collect(),
+        ExprKind::FieldAccess { source, .. } => vec![&**source],
+    };
+    for child in children {
+        visit_subexprs(child, f);
+    }
+}
+
+/// Number of `Identifier(name)` nodes anywhere in the tree, including
+/// occurrences a compiler form might skip (`.length` on a fixed-size array)
+/// or rebuild (ternaries): conservative on purpose, since a hidden second
+/// read would pick from a slot the consume path no longer owns.
+pub(super) fn count_identifier_occurrences(expr: &Expr<'_>, name: &str) -> usize {
+    let mut count = 0;
+    visit_subexprs(expr, &mut |sub| count += usize::from(matches!(&sub.kind, ExprKind::Identifier(n) if n == name)));
+    count
+}
+
+/// Whether any identifier in the tree resolves to a stack binding (an
+/// operand free of binding reads compiles the same at any stack depth).
+pub(super) fn contains_stack_binding_read(expr: &Expr<'_>, stack_bindings: &StackBindings) -> bool {
+    let mut found = false;
+    visit_subexprs(expr, &mut |sub| found |= matches!(&sub.kind, ExprKind::Identifier(n) if stack_bindings.contains(n)));
+    found
+}
+
+/// Operations whose engine semantics are exactly preserved under operand
+/// swap. Comparisons flip together with their mirror (Lt <-> Gt, Le <-> Ge).
+/// Sub/Div/Mod are forbidden, and Add on byte sequences compiles to
+/// order-sensitive OpCat, so it never flips.
+fn binop_flip_legal(op: BinaryOp, bytes_add: bool) -> bool {
+    match op {
+        BinaryOp::And
+        | BinaryOp::Or
+        | BinaryOp::BitAnd
+        | BinaryOp::BitOr
+        | BinaryOp::BitXor
+        | BinaryOp::Eq
+        | BinaryOp::Ne
+        | BinaryOp::Mul
+        | BinaryOp::Lt
+        | BinaryOp::Le
+        | BinaryOp::Gt
+        | BinaryOp::Ge => true,
+        BinaryOp::Add => !bytes_add,
+        BinaryOp::Sub | BinaryOp::Div | BinaryOp::Mod => false,
+    }
+}
+
+/// Flip shape: the right operand is a bare read of the model-depth-1 binding,
+/// `y` does not occur in the left subtree, and the left is either free of
+/// stack-binding reads or a bare identifier that is not the depth-0 binding
+/// (the both-bare top-two shape belongs to the pair collapse).
+fn binop_flip_shape(stack_bindings: &StackBindings, left: &Expr<'_>, right: &Expr<'_>) -> bool {
+    let ExprKind::Identifier(y) = &right.kind else {
+        return false;
+    };
+    if stack_bindings.depth(y) != Some(1) || count_identifier_occurrences(left, y) > 0 {
+        return false;
+    }
+    match &left.kind {
+        ExprKind::Identifier(z) => stack_bindings.depth(z) != Some(0),
+        _ => !contains_stack_binding_read(left, stack_bindings),
+    }
+}
+
+fn mirror_comparison_op(op: BinaryOp) -> BinaryOp {
+    match op {
+        BinaryOp::Lt => BinaryOp::Gt,
+        BinaryOp::Gt => BinaryOp::Lt,
+        BinaryOp::Le => BinaryOp::Ge,
+        BinaryOp::Ge => BinaryOp::Le,
+        other => other,
+    }
+}
+
+/// Pair-duplication collapse shape: with nothing in flight, both
+/// operands are bare stack-binding reads and the two bindings occupy model
+/// depths {0, 1} (either order). Op2Dup duplicates the top two slots at once,
+/// delivering the depth-1 value below the depth-0 value. Returns whether an
+/// OpSwap is needed to restore operand order for an order-sensitive op
+/// (OpCat addition is order-sensitive, so it is included).
+fn pair_dup_collapse_shape<'i>(
+    ctx: &CompileExprContext<'_, '_, 'i>,
+    op: BinaryOp,
+    left: &Expr<'i>,
+    right: &Expr<'i>,
+    bytes_add: bool,
+) -> Option<bool> {
+    if ctx.env.consume_binding.is_some() || ctx.emitter.stack_depth() != 0 {
+        return None;
+    }
+    let (ExprKind::Identifier(a), ExprKind::Identifier(b)) = (&left.kind, &right.kind) else {
+        return None;
+    };
+    let (depth_left, depth_right) = (ctx.env.stack_bindings.depth(a), ctx.env.stack_bindings.depth(b));
+    if !matches!((depth_left, depth_right), (Some(0), Some(1)) | (Some(1), Some(0))) {
+        return None;
+    }
+    // Operand order matches the Op2Dup arrival order only when the syntactic
+    // left binding sits at model depth 1 (below the depth-0 value).
+    let arrival_matches = depth_left == Some(1);
+    let order_sensitive =
+        matches!(op, BinaryOp::Sub | BinaryOp::Div | BinaryOp::Mod | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge)
+            || bytes_add;
+    Some(order_sensitive && !arrival_matches)
+}
+
 fn compile_binary_expr<'i>(
     ctx: &mut CompileExprContext<'_, '_, 'i>,
     op: BinaryOp,
@@ -376,7 +530,27 @@ fn compile_binary_expr<'i>(
         && right_value_type.as_ref().is_some_and(TypeRef::is_bool);
     let bytes_eq = matches!(op, BinaryOp::Eq | BinaryOp::Ne) && left_value_type.as_ref().is_some_and(uses_bytewise_equality);
     let bytes_add = matches!(op, BinaryOp::Add) && left_value_type.as_ref().is_some_and(uses_concat_for_add);
-    if bytes_add {
+    // Operand-scheduling flip decision: schedule the right operand first when that turns
+    // its pick from a 2-byte depth-2 pick into OpOver.
+    let flip = binop_flip_legal(op, bytes_add)
+        && ctx.env.consume_binding.is_none()
+        && ctx.emitter.stack_depth() == 0
+        && binop_flip_shape(ctx.env.stack_bindings, left, right);
+    // Pair-duplication collapse: both operands are bare reads of the
+    // top two bindings, so Op2Dup replaces the two picks outright.
+    if let Some(needs_swap) = pair_dup_collapse_shape(ctx, op, left, right, bytes_add) {
+        // Plan-match modeling: the collapse swallows both operand
+        // reads, so the tape marks them (compile order) instead of recording
+        // picks; a home on either operand breaks the collapse later.
+        if let (ExprKind::Identifier(a), ExprKind::Identifier(b)) = (&left.kind, &right.kind) {
+            ctx.env.stack_bindings.record_pair_collapse_read(a);
+            ctx.env.stack_bindings.record_pair_collapse_read(b);
+        }
+        ctx.emit_op(Op2Dup, 2)?;
+        if needs_swap {
+            ctx.emit_op(OpSwap, 0)?;
+        }
+    } else if bytes_add {
         compile_expr_with_context(ctx, left, left_value_type.as_ref())?;
         compile_expr_with_context(ctx, right, right_value_type.as_ref())?;
     } else {
@@ -388,14 +562,21 @@ fn compile_binary_expr<'i>(
             BinaryOp::BitOr | BinaryOp::BitXor | BinaryOp::BitAnd => left_value_type.as_ref(),
             BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge => None,
         };
-        compile_expr_with_context(ctx, left, operand_type)?;
         let right_expected_type =
             if matches!(op, BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge) {
                 left_value_type.as_ref()
             } else {
                 operand_type
             };
-        compile_expr_with_context(ctx, right, right_expected_type)?;
+        if flip {
+            // Each operand keeps its own expected type; only the compile order
+            // (and, for comparisons, the emitted mirror) swaps.
+            compile_expr_with_context(ctx, right, right_expected_type)?;
+            compile_expr_with_context(ctx, left, operand_type)?;
+        } else {
+            compile_expr_with_context(ctx, left, operand_type)?;
+            compile_expr_with_context(ctx, right, right_expected_type)?;
+        }
     }
 
     if bool_eq {
@@ -405,7 +586,7 @@ fn compile_binary_expr<'i>(
         ctx.emit_op(Op0NotEqual, 0)?;
     }
 
-    match op {
+    match if flip { mirror_comparison_op(op) } else { op } {
         BinaryOp::Or => {
             ctx.emit_op(OpBoolOr, -1)?;
         }

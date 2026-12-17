@@ -137,6 +137,10 @@ pub struct DebugStackBinding {
     pub from_top: i64,
     #[serde(default)]
     pub stack_height: Option<usize>,
+    /// The binding is parked on the alternate stack; `from_top`
+    /// then indexes the runtime astack instead of the main stack.
+    #[serde(default)]
+    pub on_alt: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -151,8 +155,18 @@ pub struct DebugLeafBinding {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum DebugParamBinding {
-    SingleValue { stack_index: i64 },
-    StructuredValue { leaf_bindings: Vec<DebugLeafBinding> },
+    /// `stack_index` addresses the main stack. For alt-homed
+    /// entry bindings it instead carries the park ordinal (bottom index on
+    /// the alternate stack) with `on_alt` set; the debugger converts it to
+    /// a live from-top index against the runtime astack height.
+    SingleValue {
+        stack_index: i64,
+        #[serde(default)]
+        on_alt: bool,
+    },
+    StructuredValue {
+        leaf_bindings: Vec<DebugLeafBinding>,
+    },
 }
 
 /// Maps one source parameter to either a single runtime slot or a lowered set of leaf slots.
