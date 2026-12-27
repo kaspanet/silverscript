@@ -1,4 +1,4 @@
-pragma silverscript ^0.1.0;
+pragma silverscript >=0.1.0, <1.0.0;
 
 /* This is a contract with some comments
 /* It has some comment characters inside the comment too for some reason

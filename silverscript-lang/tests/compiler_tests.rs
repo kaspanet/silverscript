@@ -244,15 +244,15 @@ fn pragma_source(pragma: Option<&str>) -> String {
 #[test]
 fn accepts_compatible_pragma_versions() {
     let pragmas = [
-        "pragma silverscript ^0.1.0;",
-        "pragma silverscript ~0.1.0;",
-        "pragma silverscript <0.2.0;",
-        "pragma silverscript <=0.1.5;",
+        "pragma silverscript ^0.2.0;",
+        "pragma silverscript ~0.2.0;",
+        "pragma silverscript <0.3.0;",
+        "pragma silverscript <=0.2.5;",
         &format!("pragma silverscript ={COMPILER_VERSION};"),
-        "pragma silverscript 0.1.0;",
-        "pragma silverscript >=0.1.0, <0.2.0;",
+        "pragma silverscript 0.2.0;",
+        "pragma silverscript >=0.1.0, <0.3.0;",
         "pragma silverscript >=0.1.0, <1.0.0;",
-        "pragma silverscript 0.1.*;",
+        "pragma silverscript 0.2.*;",
     ];
 
     for pragma in pragmas {
@@ -297,8 +297,9 @@ fn compiled_contract_includes_compiler_version() {
 #[test]
 fn rejects_incompatible_pragma_versions() {
     let pragmas = [
-        "pragma silverscript ^0.2.0;",
-        "pragma silverscript ~0.2.0;",
+        "pragma silverscript ^0.1.0;",
+        "pragma silverscript ^0.3.0;",
+        "pragma silverscript ~0.3.0;",
         "pragma silverscript <0.1.0;",
         "pragma silverscript <=0.0.9;",
         "pragma silverscript =0.1.0;",
@@ -314,7 +315,7 @@ fn rejects_incompatible_pragma_versions() {
 
 #[test]
 fn rejects_invalid_semver_pragma_requirements() {
-    let source = pragma_source(Some("pragma silverscript >=0.1.0 <0.2.0;"));
+    let source = pragma_source(Some("pragma silverscript >=0.1.0 <0.3.0;"));
     let err = compile_contract(&source, &[], CompileOptions::default()).expect_err("invalid semver requirement should fail");
     assert!(err.to_string().contains("invalid SilverScript version requirement"), "unexpected error: {err}");
 }
@@ -322,8 +323,8 @@ fn rejects_invalid_semver_pragma_requirements() {
 #[test]
 fn rejects_multiple_pragma_directives() {
     let source = r#"
-        pragma silverscript ^0.1.0;
-        pragma silverscript >=0.1.0, <0.2.0;
+        pragma silverscript ^0.2.0;
+        pragma silverscript >=0.1.0, <0.3.0;
 
         contract Versioned() {
             entry main() {
@@ -776,7 +777,7 @@ fn compile_contract_debug_info_records_inline_boundaries_and_return_bindings() {
 #[test]
 fn compile_contract_debug_info_preserves_structured_scope_inside_inline_calls() {
     let source = r#"
-        pragma silverscript ^0.1.0;
+        pragma silverscript ^0.2.0;
 
         contract InlineStructuredEval() {
             int amount = 1;
@@ -2311,7 +2312,7 @@ fn fixed_byte_scalars_accept_dynamic_and_compatible_fixed_byte_array_casts() {
 #[test]
 fn rejects_cast_from_wrong_sized_fixed_bytes_to_signature() {
     let source = r#"
-        pragma silverscript ^0.1.0;
+        pragma silverscript ^0.2.0;
         contract T() {
             entry f(byte[10] x, pubkey pk) {
                 sig s = sig(x);
@@ -2346,7 +2347,7 @@ fn rejects_compile_time_incompatible_scalar_casts() {
     ];
 
     for (statement, expected_error) in cases {
-        let source = format!("pragma silverscript ^0.1.0; contract T() {{ entry f() {{ {statement} require(true); }} }}");
+        let source = format!("pragma silverscript ^0.2.0; contract T() {{ entry f() {{ {statement} require(true); }} }}");
         let err = compile_contract(&source, &[], CompileOptions::default())
             .expect_err("a compile-time incompatible scalar cast must be rejected");
         assert!(err.to_string().contains(expected_error), "unexpected error for `{statement}`: {err}");
@@ -5435,7 +5436,7 @@ fn bool_array_literal_normalizes_runtime_elements_to_one_byte() {
 #[test]
 fn runtime_and_compile_time_false_have_identical_bool_array_encoding() {
     let source = r#"
-        pragma silverscript ^0.1.0;
+        pragma silverscript ^0.2.0;
         contract BoolArrayRuntime() {
             entry check(bool x) {
                 bool[] runtimeArr = bool[]{x, false};
@@ -5720,7 +5721,7 @@ fn debug_expression_compilation_lowers_array_append() {
 #[test]
 fn branchy_three_slot_splice_repro_matches_current_codegen_shape() {
     let source = r#"
-        pragma silverscript ^0.1.0;
+        pragma silverscript ^0.2.0;
 
         contract Repro(
             byte[32] init_mux_template,
@@ -6992,7 +6993,7 @@ fn run_bytecode_with_tx_and_covenants(
     }
     let populated = PopulatedTransaction::new(&tx, entries);
     let cov_ctx = CovenantsContext::from_tx(&populated).unwrap();
-    let mut ctx = EngineCtx::new(&sig_cache).with_reused(&reused_values).with_covenants_ctx(&cov_ctx);
+    let mut ctx = EngineCtx::new(&sig_cache).with_reused(&reused_values).with_covenants_ctx(&cov_ctx).with_pq_opcodes(true);
     if let Some(accessor) = seq_commit_accessor {
         ctx = ctx.with_seq_commit_accessor(accessor);
     }
@@ -7780,7 +7781,6 @@ fn compiles_validate_output_state_to_expected_script() {
         // <y>
         .add_data_with_push_opcode(&[1u8, 2u8])
         .unwrap()
-
         // ---- Preserve the non-identifier State literal in stack locals ----
         // Copy x past y, then evaluate x + 1.
         .add_op(OpOver)
@@ -7792,7 +7792,6 @@ fn compiles_validate_output_state_to_expected_script() {
         // Store the new y field alongside the new x field.
         .add_data_with_push_opcode(&[0x34, 0x12])
         .unwrap()
-
         // ---- Build fixed-size new_state.x chunk: <0x08><8-byte payload> ----
         // Push the PUSHDATA8 prefix, then copy the preserved x + 1 value.
         .add_data_with_push_opcode(&[0x08])
@@ -7801,7 +7800,6 @@ fn compiles_validate_output_state_to_expected_script() {
         .unwrap()
         .add_op(OpPick)
         .unwrap()
-
         // ---- Convert x+1 to fixed-size int field chunk: <0x08><8-byte payload> ----
         // convert numeric value to 8-byte payload
         .add_i64(8)
@@ -7826,7 +7824,6 @@ fn compiles_validate_output_state_to_expected_script() {
         // combine x_chunk || y_chunk
         .add_op(OpCat)
         .unwrap()
-
         // ---- Preserve the dispatch prefix before the state segment ----
         .add_op(OpTxInputIndex)
         .unwrap()
@@ -7850,7 +7847,6 @@ fn compiles_validate_output_state_to_expected_script() {
         .unwrap()
         .add_op(OpCat)
         .unwrap()
-
         // ---- Extract the bytecode suffix after the state segment ----
         // current input index
         .add_op(OpTxInputIndex)
@@ -7877,12 +7873,10 @@ fn compiles_validate_output_state_to_expected_script() {
         // read REST_OF_SCRIPT from current input sigscript
         .add_op(OpTxInputScriptSigSubstr)
         .unwrap()
-
         // ---- new_redeem_script = <new x><new y><REST_OF_SCRIPT> ----
         // append REST_OF_SCRIPT to merged new-state chunks
         .add_op(OpCat)
         .unwrap()
-
         // ---- Build expected P2SH scriptPubKey bytes for new_redeem_script ----
         // hash160-equivalent in this system: blake2b(redeem)
         .add_op(OpBlake2b)
@@ -7914,7 +7908,6 @@ fn compiles_validate_output_state_to_expected_script() {
         // final expected output scriptPubKey bytes
         .add_op(OpCat)
         .unwrap()
-
         // ---- Compare against tx.outputs[0].scriptPubKey ----
         // output index argument
         .add_i64(0)
@@ -7925,7 +7918,6 @@ fn compiles_validate_output_state_to_expected_script() {
         // enforce expected == actual
         .add_op(OpEqualVerify)
         .unwrap()
-
         // ---- Entrypoint epilogue cleanup for original and new state fields ----
         // drop preserved new y and new x
         .add_op(OpDrop)
@@ -8594,7 +8586,7 @@ fn validate_output_state_with_template_rejects_different_target_state_layout() {
 #[test]
 fn conditional_counter_in_unrolled_loop_does_not_explode() {
     const SOURCE: &str = r#"
-pragma silverscript ^0.1.0;
+pragma silverscript ^0.2.0;
 
 contract Sweep(int BOUND, byte[64] init_board) {
     byte[64] board = init_board;
@@ -9488,7 +9480,6 @@ fn compiles_read_input_state_to_expected_script() {
         // push y payload bytes
         .add_data_with_push_opcode(&[1u8, 2u8])
         .unwrap()
-
         // ---- in1_x = readInputState(1).x ----
         // input index for start computation
         .add_i64(1)
@@ -9511,7 +9502,6 @@ fn compiles_read_input_state_to_expected_script() {
         // start_x = base + 1
         .add_op(OpAdd)
         .unwrap()
-
         // input index for end computation
         .add_i64(1)
         .unwrap()
@@ -9548,7 +9538,6 @@ fn compiles_read_input_state_to_expected_script() {
         // enforce require(in1_x > 7)
         .add_op(OpVerify)
         .unwrap()
-
         // ---- in1_y = readInputState(1).y ----
         // input index for y start computation
         .add_i64(1)
@@ -9571,7 +9560,6 @@ fn compiles_read_input_state_to_expected_script() {
         // start_y = base + 10
         .add_op(OpAdd)
         .unwrap()
-
         // input index for y end computation
         .add_i64(1)
         .unwrap()
@@ -9608,7 +9596,6 @@ fn compiles_read_input_state_to_expected_script() {
         // enforce require(in1_y == 0x3412)
         .add_op(OpVerify)
         .unwrap()
-
         // drop original y field from active-input state prolog
         .add_op(OpDrop)
         .unwrap()
@@ -11762,6 +11749,90 @@ fn compiles_opcode_builtins() {
 }
 
 #[test]
+fn tn14_field_and_hash_calls_emit_and_execute() {
+    let source = r#"
+        contract Test() {
+            entry main() {
+                byte[] a = byte[]{0x0c};
+                byte[] b = byte[]{0x07};
+                OpFieldDefine(byte[]{0x11}, byte[]{});
+                require(OpFieldAdd(a, b) == byte[]{0x02});
+                require(OpFieldSub(a, b) == byte[]{0x05});
+                require(OpFieldMul(a, b) == byte[]{0x10});
+
+                byte[32] leaf = blake2s(byte[]("abc"));
+                require(leaf == byte[32](0x508c5e8c327c14e2e1a72ba34eeb452f37458b209ed63a294d999b4c86675982));
+                byte[32] sibling = sha256(byte[](leaf));
+                byte[] root = OpMerkleFold(byte[]{}, byte[](leaf), byte[](sibling), 1, 1, 3);
+                require(root == byte[](sha256(byte[](sibling + leaf))));
+            }
+        }
+    "#;
+    let compiled = compile_contract(source, &[], CompileOptions::default()).unwrap();
+    let ops = stateless_single_dispatch_body_opcodes(&compiled, "main");
+    for op in [OpFieldDefine, OpFieldAdd, OpFieldSub, OpFieldMul, OpBlake2s, OpMerkleFold] {
+        assert!(ops.contains(&op), "missing opcode {op:#x}");
+    }
+    let (tx, entries) = build_basic_opcode_tx(encode_single_entry_sig_script(&compiled, &[]).unwrap());
+    run_bytecode_with_tx_and_covenants(bytecode(&compiled), tx, entries, None).unwrap();
+}
+
+#[test]
+fn tn14_signature_calls_use_the_raw_flag_and_return_booleans() {
+    use kaspa_consensus_core::hashing::{sighash::calc_schnorr_signature_hash, sighash_type::SIG_HASH_ANY_ONE_CAN_PAY};
+
+    let source = r#"
+        contract Test() {
+            entry main(byte[32] expected, byte[] sphincs, byte[] wots, byte[] key) {
+                byte[32] digest = OpSigHash(129);
+                require(digest == expected);
+                require(!OpSphincs(sphincs, digest, key, 0));
+                require(!OpWotsC(wots, digest, key, 0));
+            }
+        }
+    "#;
+    let compiled = compile_contract(source, &[], CompileOptions::default()).unwrap();
+    let ops = stateless_single_dispatch_body_opcodes(&compiled, "main");
+    for op in [OpSigHash, OpSphincs, OpWotsC] {
+        assert!(ops.contains(&op), "missing opcode {op:#x}");
+    }
+    let (mut tx, mut entries) = build_basic_opcode_tx(vec![]);
+    entries[0].script_public_key = ScriptPublicKey::new(0, bytecode(&compiled).into());
+    let digest = calc_schnorr_signature_hash(
+        &PopulatedTransaction::new(&tx, entries.clone()),
+        0,
+        SIG_HASH_ALL | SIG_HASH_ANY_ONE_CAN_PAY,
+        &SigHashReusedValuesUnsync::new(),
+    );
+    // Tag 0 signatures of the right size but with invalid contents must produce false.
+    tx.inputs[0].signature_script = encode_single_entry_sig_script(
+        &compiled,
+        &[digest.as_bytes().to_vec().into(), vec![0u8; 7856].into(), vec![0u8; 1728].into(), vec![0u8; 32].into()],
+    )
+    .unwrap();
+    run_bytecode_with_tx_and_covenants(bytecode(&compiled), tx, entries, None).unwrap();
+}
+
+#[test]
+fn tn14_calls_reject_bad_arguments_and_void_expressions() {
+    for (statement, error) in [
+        ("OpFieldDefine(data);", "OpFieldDefine() expects 2 arguments"),
+        ("bool ok = OpFieldDefine(data, data);", "does not return a value"),
+        ("OpFieldMul(1, data);", "argument 'a' expects byte[]"),
+        ("OpSigHash(256);", "argument 'flag' expects byte"),
+        ("blake2s(true);", "argument 'data' expects byte[]"),
+        ("byte[32] hash = OpBlake2s(data);", "function 'OpBlake2s' not found"),
+        ("OpSphincs(data, data, data, 0);", "argument 'digest' expects byte[32]"),
+        ("OpWotsC(data, OpSigHash(1), data, false);", "argument 'tag' expects int"),
+        ("OpMerkleFold(data, data, data, 0, 1);", "OpMerkleFold() expects 6 arguments"),
+    ] {
+        let source = format!("contract Test() {{ entry main(byte[] data) {{ {statement} require(true); }} }}");
+        let err = compile_contract(&source, &[], CompileOptions::default()).expect_err(statement);
+        assert!(err.to_string().contains(error), "unexpected error for {statement}: {err}");
+    }
+}
+
+#[test]
 fn executes_opcode_builtins_basic() {
     let cases = vec![
         (
@@ -13788,7 +13859,7 @@ fn allows_same_variable_name_in_non_overlapping_sibling_scopes() {
 #[test]
 fn rejects_function_param_that_shadows_contract_constant_with_same_name() {
     let source = r#"
-        pragma silverscript ^0.1.0;
+        pragma silverscript ^0.2.0;
         contract C() {
             int constant N = 2;
             entry f(int N) {
@@ -13811,7 +13882,7 @@ fn rejects_function_param_that_shadows_contract_constant_with_same_name() {
 #[test]
 fn rejects_contract_constant_that_shadows_constructor_parameter_used_as_array_size() {
     let source = r#"
-        pragma silverscript ^0.1.0;
+        pragma silverscript ^0.2.0;
         contract C(int A) {
             int constant A = 2;
             entry f() {
@@ -14153,7 +14224,7 @@ fn ternary_expression_does_not_execute_unselected_branch() {
 #[test]
 fn ternary_does_not_read_input_state_in_unselected_then_branch() {
     let source = r#"
-        pragma silverscript ^0.1.0;
+        pragma silverscript ^0.2.0;
         contract TernaryHoist(int initX) {
             int x = initX;
 
@@ -15181,7 +15252,7 @@ fn rejects_split_bindings_that_do_not_match_inferred_part_types() {
 #[test]
 fn rejects_split_tuple_bindings_with_different_element_types() {
     let source = r#"
-        pragma silverscript ^0.1.0;
+        pragma silverscript ^0.2.0;
         contract C() {
             entry f(byte[4] data) {
                 (int a, int b) = data.split(2);
@@ -15198,7 +15269,7 @@ fn rejects_split_tuple_bindings_with_different_element_types() {
 #[test]
 fn rejects_split_tuple_bindings_with_incorrect_fixed_sizes() {
     let source = r#"
-        pragma silverscript ^0.1.0;
+        pragma silverscript ^0.2.0;
         contract C() {
             entry f(byte[4] data) {
                 (byte[3] p, byte[1] q) = data.split(2);
@@ -16186,7 +16257,7 @@ fn partial_struct_if_branch_reassignment_drops_hidden_shadow_bindings() {
 #[test]
 fn conditional_counter_in_unrolled_loop_stays_linear() {
     const SOURCE: &str = r#"
-pragma silverscript ^0.1.0;
+pragma silverscript ^0.2.0;
 
 contract CounterLoop(int BOUND) {
     entry main() {
@@ -16220,7 +16291,7 @@ contract CounterLoop(int BOUND) {
 #[test]
 fn struct_conditional_counter_in_unrolled_loop_stays_linear() {
     const SOURCE: &str = r#"
-pragma silverscript ^0.1.0;
+pragma silverscript ^0.2.0;
 
 contract StructCounterLoop(int BOUND) {
     struct S {
@@ -16664,7 +16735,7 @@ fn rejects_duplicate_function_names() {
 #[test]
 fn rejects_user_function_with_builtin_name() {
     let source = r#"
-        pragma silverscript ^0.1.0;
+        pragma silverscript ^0.2.0;
         contract Test(int init_amount) {
             int amount = init_amount;
 

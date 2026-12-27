@@ -1,4 +1,4 @@
-pragma silverscript ^0.1.0;
+pragma silverscript >=0.1.0, <1.0.0;
 
 contract MultiSig(pubkey pk1, pubkey pk2, pubkey pk3) {
   entry spend(sig s1, sig s2) {

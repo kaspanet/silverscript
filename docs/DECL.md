@@ -344,7 +344,7 @@ compiler does not verify the handwritten covenant-group logic.
 ### Source (user writes this only)
 
 ```js
-pragma silverscript ^0.1.0;
+pragma silverscript ^0.2.0;
 
 contract VaultNM(
     int max_ins,
@@ -391,7 +391,7 @@ contract VaultNM(
 ### Generated code (illustrative; policy body unchanged)
 
 ```js
-pragma silverscript ^0.1.0;
+pragma silverscript ^0.2.0;
 
 contract VaultNM(
     int max_ins,
@@ -465,7 +465,7 @@ State is `seqcommit`; call arg is `block_hash`.
 ### Source (user writes this only)
 
 ```js
-pragma silverscript ^0.1.0;
+pragma silverscript ^0.2.0;
 
 contract SeqCommitMirror(byte[32] init_seqcommit) {
     byte[32] seqcommit = init_seqcommit;
@@ -483,7 +483,7 @@ contract SeqCommitMirror(byte[32] init_seqcommit) {
 ### Generated code (illustrative; policy body unchanged)
 
 ```js
-pragma silverscript ^0.1.0;
+pragma silverscript ^0.2.0;
 
 contract SeqCommitMirror(byte[32] init_seqcommit) {
     byte[32] seqcommit = init_seqcommit;

@@ -51,7 +51,7 @@ fn artifact_object(fields: impl IntoIterator<Item = (&'static str, ArtifactValue
     fields.into_iter().map(|(name, value)| (name.to_string(), value)).collect::<BTreeMap<_, _>>().into()
 }
 
-const IF_STATEMENT_CONTRACT: &str = r#"pragma silverscript ^0.1.0;
+const IF_STATEMENT_CONTRACT: &str = r#"pragma silverscript ^0.2.0;
 
 contract IfStatement(int x, int y) {
     entry hello(int a, int b) {
@@ -136,7 +136,7 @@ fn debug_session_provides_source_context_and_vars() -> Result<(), Box<dyn Error>
 
 #[test]
 fn debug_session_emits_console_logs_when_landing_on_step() -> Result<(), Box<dyn Error>> {
-    let source = r#"pragma silverscript ^0.1.0;
+    let source = r#"pragma silverscript ^0.2.0;
 
 contract ConsoleStep() {
     entry inspect(int a, int b) {
@@ -188,7 +188,7 @@ fn debug_session_breakpoint_management() -> Result<(), Box<dyn Error>> {
 
 #[test]
 fn debug_session_hits_multiline_breakpoints() -> Result<(), Box<dyn Error>> {
-    let source = r#"pragma silverscript ^0.1.0;
+    let source = r#"pragma silverscript ^0.2.0;
 
 contract BP() {
     entry main(int a) {
@@ -218,7 +218,7 @@ contract BP() {
 #[test]
 #[ignore = "TODO: Re-enable once shadowing is enabled"]
 fn debug_session_dedupes_shadowed_constructor_constants() -> Result<(), Box<dyn Error>> {
-    let source = r#"pragma silverscript ^0.1.0;
+    let source = r#"pragma silverscript ^0.2.0;
 
 contract Shadow(int x) {
     entry main(int x) {
@@ -245,7 +245,7 @@ contract Shadow(int x) {
 #[test]
 #[ignore = "TODO: Re-enable once shadowing is enabled"]
 fn debug_session_prefers_function_param_value_over_shadowed_constructor_constant() -> Result<(), Box<dyn Error>> {
-    let source = r#"pragma silverscript ^0.1.0;
+    let source = r#"pragma silverscript ^0.2.0;
 
 contract ShadowMath(int fee) {
     entry main(int fee) {
@@ -276,7 +276,7 @@ contract ShadowMath(int fee) {
 
 #[test]
 fn debug_session_offsets_param_indexes_when_contract_has_fields() -> Result<(), Box<dyn Error>> {
-    let source = r#"pragma silverscript ^0.1.0;
+    let source = r#"pragma silverscript ^0.2.0;
 
 contract FieldOffset(int c) {
     int x = 7;
@@ -301,7 +301,7 @@ contract FieldOffset(int c) {
 
 #[test]
 fn debug_session_resolves_updates_that_reference_contract_fields() -> Result<(), Box<dyn Error>> {
-    let source = r#"pragma silverscript ^0.1.0;
+    let source = r#"pragma silverscript ^0.2.0;
 
 contract FieldMath(int c) {
     int x = 7;
@@ -332,7 +332,7 @@ contract FieldMath(int c) {
 
 #[test]
 fn debug_session_exposes_concrete_source_steps() -> Result<(), Box<dyn Error>> {
-    let source = r#"pragma silverscript ^0.1.0;
+    let source = r#"pragma silverscript ^0.2.0;
 
 contract Virtuals() {
     entry main(int a) {
@@ -362,7 +362,7 @@ contract Virtuals() {
 
 #[test]
 fn debug_session_step_opcode_advances_statement_cursor() -> Result<(), Box<dyn Error>> {
-    let source = r#"pragma silverscript ^0.1.0;
+    let source = r#"pragma silverscript ^0.2.0;
 
 contract OpcodeCursor() {
     entry main(int a) {
@@ -399,7 +399,7 @@ contract OpcodeCursor() {
 
 #[test]
 fn debug_session_breakpoint_hits_source_line() -> Result<(), Box<dyn Error>> {
-    let source = r#"pragma silverscript ^0.1.0;
+    let source = r#"pragma silverscript ^0.2.0;
 
 contract VirtualBp() {
     entry main(int a) {
@@ -423,7 +423,7 @@ contract VirtualBp() {
 
 #[test]
 fn debug_session_tracks_local_variable_updates() -> Result<(), Box<dyn Error>> {
-    let source = r#"pragma silverscript ^0.1.0;
+    let source = r#"pragma silverscript ^0.2.0;
 
 contract LocalVars() {
     entry main(int a) {
@@ -466,7 +466,7 @@ fn debug_session_hits_if_header_breakpoint() -> Result<(), Box<dyn Error>> {
 
 #[test]
 fn debug_session_step_over_and_out_handle_inline_calls() -> Result<(), Box<dyn Error>> {
-    let source = r#"pragma silverscript ^0.1.0;
+    let source = r#"pragma silverscript ^0.2.0;
 
 contract InlineCalls() {
     function addOne(int x) : (int) {
@@ -518,7 +518,7 @@ contract InlineCalls() {
 
 #[test]
 fn debug_session_run_to_first_statement_starts_in_caller_for_inline_entry() -> Result<(), Box<dyn Error>> {
-    let source = r#"pragma silverscript ^0.1.0;
+    let source = r#"pragma silverscript ^0.2.0;
 
 contract Repeat() {
     function inc(int x) {
@@ -544,7 +544,7 @@ contract Repeat() {
 
 #[test]
 fn debug_session_step_into_repeated_inline_calls_preserves_order_and_stack() -> Result<(), Box<dyn Error>> {
-    let source = r#"pragma silverscript ^0.1.0;
+    let source = r#"pragma silverscript ^0.2.0;
 
 contract Repeat() {
     function inc(int x) {
@@ -582,7 +582,7 @@ contract Repeat() {
 
 #[test]
 fn debug_session_step_into_nested_inline_calls_preserves_execution_order() -> Result<(), Box<dyn Error>> {
-    let source = r#"pragma silverscript ^0.1.0;
+    let source = r#"pragma silverscript ^0.2.0;
 
 contract NestedNoArgs() {
     function inner() {
@@ -618,7 +618,7 @@ contract NestedNoArgs() {
 
 #[test]
 fn debug_session_inline_source_sequences_are_monotonic() -> Result<(), Box<dyn Error>> {
-    let source = r#"pragma silverscript ^0.1.0;
+    let source = r#"pragma silverscript ^0.2.0;
 
 contract DebugPoC(int const) {
     function bump(int x) {
@@ -671,7 +671,7 @@ contract DebugPoC(int const) {
 
 #[test]
 fn debug_session_inline_params_visible_inside_callee() -> Result<(), Box<dyn Error>> {
-    let source = r#"pragma silverscript ^0.1.0;
+    let source = r#"pragma silverscript ^0.2.0;
 
 contract InlineParams() {
     function add1(int x) : (int) {
@@ -712,7 +712,7 @@ contract InlineParams() {
 
 #[test]
 fn debug_session_eval_inside_inline_callee_uses_visible_bindings() -> Result<(), Box<dyn Error>> {
-    let source = r#"pragma silverscript ^0.1.0;
+    let source = r#"pragma silverscript ^0.2.0;
 
 contract InlineEval() {
     function add1(int x) : (int) {
@@ -755,7 +755,7 @@ contract InlineEval() {
 
 #[test]
 fn debug_session_exposes_ctor_args_and_contract_constants_distinctly() -> Result<(), Box<dyn Error>> {
-    let source = r#"pragma silverscript ^0.1.0;
+    let source = r#"pragma silverscript ^0.2.0;
 
 contract ScopeKinds(int init_amount) {
     int constant BONUS = 2;
@@ -786,7 +786,7 @@ contract ScopeKinds(int init_amount) {
 
 #[test]
 fn debug_session_exposes_previous_statement_local_immediately_after_step() -> Result<(), Box<dyn Error>> {
-    let source = r#"pragma silverscript ^0.1.0;
+    let source = r#"pragma silverscript ^0.2.0;
 
 contract StepVisibility(int init_amount) {
     int constant BONUS = 2;
@@ -820,7 +820,7 @@ contract StepVisibility(int init_amount) {
 
 #[test]
 fn debug_session_keeps_shifted_runtime_bindings_correct_after_inline_call() -> Result<(), Box<dyn Error>> {
-    let source = r#"pragma silverscript ^0.1.0;
+    let source = r#"pragma silverscript ^0.2.0;
 
 contract ShiftedBindings() {
     int amount = 11;
@@ -880,7 +880,7 @@ contract ShiftedBindings() {
 
 #[test]
 fn debug_session_evaluates_structured_state_expressions() -> Result<(), Box<dyn Error>> {
-    let source = r#"pragma silverscript ^0.1.0;
+    let source = r#"pragma silverscript ^0.2.0;
 
 contract StructuredEvalState() {
     int amount = 1;
@@ -920,7 +920,7 @@ contract StructuredEvalState() {
 
 #[test]
 fn debug_session_evaluates_structured_state_array_expressions() -> Result<(), Box<dyn Error>> {
-    let source = r#"pragma silverscript ^0.1.0;
+    let source = r#"pragma silverscript ^0.2.0;
 
 contract StructuredEvalStateArray() {
     int amount = 1;
@@ -969,7 +969,7 @@ contract StructuredEvalStateArray() {
 
 #[test]
 fn debug_session_evaluates_custom_struct_expressions() -> Result<(), Box<dyn Error>> {
-    let source = r#"pragma silverscript ^0.1.0;
+    let source = r#"pragma silverscript ^0.2.0;
 
 contract StructuredEvalPair() {
     struct Pair {
@@ -1009,7 +1009,7 @@ contract StructuredEvalPair() {
 
 #[test]
 fn debug_session_preserves_structured_scope_inside_inline_calls() -> Result<(), Box<dyn Error>> {
-    let source = r#"pragma silverscript ^0.1.0;
+    let source = r#"pragma silverscript ^0.2.0;
 
 contract InlineStructuredEval() {
     int amount = 1;
@@ -1071,7 +1071,7 @@ contract InlineStructuredEval() {
 
 #[test]
 fn debug_session_evaluates_structured_expressions_without_source_text() -> Result<(), Box<dyn Error>> {
-    let source = r#"pragma silverscript ^0.1.0;
+    let source = r#"pragma silverscript ^0.2.0;
 
 contract MissingStructuredSource() {
     int amount = 1;
@@ -1102,7 +1102,7 @@ contract MissingStructuredSource() {
 
 #[test]
 fn debug_session_nested_inline_calls_with_args_compile_and_step() -> Result<(), Box<dyn Error>> {
-    let source = r#"pragma silverscript ^0.1.0;
+    let source = r#"pragma silverscript ^0.2.0;
 
 contract NestedArgs() {
     function inner(int x) {
@@ -1136,7 +1136,7 @@ contract NestedArgs() {
 
 #[test]
 fn debug_session_exposes_loop_index_variable_i() -> Result<(), Box<dyn Error>> {
-    let source = r#"pragma silverscript ^0.1.0;
+    let source = r#"pragma silverscript ^0.2.0;
 
 contract LoopIndex() {
     entry main() {
@@ -1171,7 +1171,7 @@ contract LoopIndex() {
 
 #[test]
 fn debug_session_step_over_preserves_loop_iterations_on_same_source_line() -> Result<(), Box<dyn Error>> {
-    let source = r#"pragma silverscript ^0.1.0;
+    let source = r#"pragma silverscript ^0.2.0;
 
 contract LoopStepOver() {
     entry main() {
@@ -1224,7 +1224,7 @@ contract LoopStepOver() {
 
 #[test]
 fn debug_session_loop_header_keeps_outer_locals_across_iterations() -> Result<(), Box<dyn Error>> {
-    let source = r#"pragma silverscript ^0.1.0;
+    let source = r#"pragma silverscript ^0.2.0;
 
 contract LoopHeaderLocals() {
     entry main() {
@@ -1256,7 +1256,7 @@ contract LoopHeaderLocals() {
 
 #[test]
 fn debug_session_inline_loop_steps_stay_inside_callee() -> Result<(), Box<dyn Error>> {
-    let source = r#"pragma silverscript ^0.1.0;
+    let source = r#"pragma silverscript ^0.2.0;
 
 contract InlineLoop() {
     function walk(int base) {
@@ -1316,7 +1316,7 @@ contract InlineLoop() {
 
 #[test]
 fn debug_session_inline_loop_preface_does_not_jump_to_caller() -> Result<(), Box<dyn Error>> {
-    let source = r#"pragma silverscript ^0.1.0;
+    let source = r#"pragma silverscript ^0.2.0;
 
 contract InlineLoopPreface() {
     function walk(int threshold) {
@@ -1380,7 +1380,7 @@ contract InlineLoopPreface() {
 
 #[test]
 fn debug_session_step_into_inline_call_with_args_enters_callee_immediately() -> Result<(), Box<dyn Error>> {
-    let source = r#"pragma silverscript ^0.1.0;
+    let source = r#"pragma silverscript ^0.2.0;
 
 contract InlineIntoArgs() {
     function walk(int threshold) {
@@ -1407,7 +1407,7 @@ contract InlineIntoArgs() {
     })
 }
 
-const DEBUG_STRESS_SOURCE: &str = r#"pragma silverscript ^0.1.0;
+const DEBUG_STRESS_SOURCE: &str = r#"pragma silverscript ^0.2.0;
 
 contract DebugStress() {
     int constant START = 0;
@@ -1630,7 +1630,7 @@ fn debug_session_t_sil_evaluates_structured_inline_param_fields() -> Result<(), 
 
 #[test]
 fn debug_session_shadow_eval_uses_tx_context_for_covenant_opcode_locals() -> Result<(), Box<dyn Error>> {
-    let source = r#"pragma silverscript ^0.1.0;
+    let source = r#"pragma silverscript ^0.2.0;
 
 contract CovLocal() {
     entry main() {
@@ -1694,7 +1694,7 @@ contract CovLocal() {
 
 #[test]
 fn debug_session_eval_uses_tx_context_for_covenant_expression() -> Result<(), Box<dyn Error>> {
-    let source = r#"pragma silverscript ^0.1.0;
+    let source = r#"pragma silverscript ^0.2.0;
 
 contract CovEval() {
     entry main() {
@@ -1800,7 +1800,7 @@ fn push_redeem_script(bytecode: &[u8]) -> Vec<u8> {
 
 #[test]
 fn debug_session_displays_source_name_inside_covenant_delegate_body() -> Result<(), Box<dyn Error>> {
-    let source = r#"pragma silverscript ^0.1.0;
+    let source = r#"pragma silverscript ^0.2.0;
 
 contract Routed() {
     byte dummy = 0x00;
@@ -1898,7 +1898,7 @@ fn with_cov_rebalance_session<F>(mut f: F) -> Result<(), Box<dyn Error>>
 where
     F: FnMut(&mut DebugSession<'_, '_>) -> Result<(), Box<dyn Error>>,
 {
-    let source = r#"pragma silverscript ^0.1.0;
+    let source = r#"pragma silverscript ^0.2.0;
 
 contract CovDebugDemo(int initial_value) {
     int value = initial_value;

@@ -90,4 +90,4 @@ To report a security vulnerability privately, follow the instructions in the
 
 ## Notes
 
-- Kaspa dependencies use the rusty-kaspa 2.1.0 crates published on crates.io.
+- This branch targets [Rusty Kaspa v2.3.0-tn14.1](https://github.com/kaspanet/rusty-kaspa/tree/v2.3.0-tn14.1) and supports [direct Testnet 14 opcode calls](docs/TUTORIAL.md#testnet-14-opcodes).

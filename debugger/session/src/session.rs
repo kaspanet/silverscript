@@ -4,6 +4,7 @@ use kaspa_consensus_core::hashing::sighash::SigHashReusedValuesUnsync;
 use kaspa_consensus_core::tx::{PopulatedTransaction, TransactionInput, UtxoEntry};
 use kaspa_txscript::caches::Cache;
 use kaspa_txscript::covenants::CovenantsContext;
+use kaspa_txscript::opcodes::codes::OpFieldDefine;
 use kaspa_txscript::script_builder::ScriptBuilder;
 use kaspa_txscript::{DynOpcodeImplementation, EngineCtx, EngineFlags, TxScriptEngine, parse_script};
 use serde::{Deserialize, Serialize};
@@ -145,6 +146,7 @@ pub struct OpcodeMeta<'i> {
 pub struct DebugSession<'a, 'i> {
     engine: DebugEngine<'a>,
     shadow_tx_context: Option<ShadowTxContext<'a>>,
+    shadow_field: Option<(Vec<u8>, Vec<u8>)>,
     opcodes: Vec<Option<DebugOpcode<'a>>>,
     op_displays: Vec<String>,
     opcode_offsets: Vec<usize>,
@@ -267,6 +269,7 @@ impl<'a, 'i> DebugSession<'a, 'i> {
         Ok(Self {
             engine,
             shadow_tx_context: None,
+            shadow_field: None,
             opcodes,
             op_displays,
             opcode_offsets,
@@ -294,7 +297,20 @@ impl<'a, 'i> DebugSession<'a, 'i> {
         }
 
         let opcode = self.opcodes[self.pc].take().expect("opcode already executed");
+        // Shadow expressions run in a fresh VM. Preserve the last executed field
+        // definition before its operands are popped, ignoring inactive branches.
+        let field = if opcode.value() == OpFieldDefine
+            && self.engine.is_executing()
+            && let [.., p, levels] = self.engine.stacks().dstack
+        {
+            Some((p.to_vec(), levels.to_vec()))
+        } else {
+            None
+        };
         self.engine.execute_opcode(opcode)?;
+        if field.is_some() {
+            self.shadow_field = field;
+        }
         self.pc += 1;
         self.sync_step_cursor_to_current_offset();
         Ok(Some(self.state()))
@@ -1702,6 +1718,11 @@ impl<'a, 'i> DebugSession<'a, 'i> {
 
     fn build_shadow_bytecode(&self, bindings: &[ShadowBindingValue], expr_bytecode: &[u8]) -> Result<Vec<u8>, String> {
         let mut builder = ScriptBuilder::with_flags(EngineFlags::default());
+        if let Some((p, levels)) = &self.shadow_field {
+            builder.add_data_with_push_opcode(p).map_err(|err| err.to_string())?;
+            builder.add_data_with_push_opcode(levels).map_err(|err| err.to_string())?;
+            builder.add_op(OpFieldDefine).map_err(|err| err.to_string())?;
+        }
         for binding in bindings {
             builder.add_data(&binding.value).map_err(|err| err.to_string())?;
         }
@@ -1712,18 +1733,18 @@ impl<'a, 'i> DebugSession<'a, 'i> {
     fn execute_shadow_bytecode(&self, bytecode: &[u8]) -> Result<Vec<u8>, String> {
         let sig_cache = Cache::new(0);
         let reused_values = SigHashReusedValuesUnsync::new();
+        let ctx = EngineCtx::new(&sig_cache).with_reused(&reused_values).with_pq_opcodes(true);
         let mut engine: DebugEngine<'_> = if let Some(shadow) = self.shadow_tx_context {
-            let ctx = EngineCtx::new(&sig_cache).with_reused(&reused_values).with_covenants_ctx(shadow.covenants_ctx);
             TxScriptEngine::from_transaction_input(
                 shadow.tx,
                 shadow.input,
                 shadow.input_index,
                 shadow.utxo_entry,
-                ctx,
+                ctx.with_covenants_ctx(shadow.covenants_ctx),
                 EngineFlags::default(),
             )
         } else {
-            TxScriptEngine::new(EngineCtx::new(&sig_cache).with_reused(&reused_values), EngineFlags::default())
+            TxScriptEngine::new(ctx, EngineFlags::default())
         };
         for opcode in parse_script::<DebugTx<'_>, DebugReused>(bytecode) {
             let opcode = opcode.map_err(|err| format!("failed to parse shadow bytecode: {err}"))?;

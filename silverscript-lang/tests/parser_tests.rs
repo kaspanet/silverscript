@@ -584,7 +584,7 @@ fn ast_construction_fits_in_one_mib_stack() {
             .stack_size(1024 * 1024)
             .spawn(|| {
                 let source = r#"
-                    pragma silverscript ^0.1.0;
+                    pragma silverscript ^0.2.0;
                     contract ParserStackRepro(byte[32] init_pairs) {
                         byte[32] pairs = init_pairs;
 

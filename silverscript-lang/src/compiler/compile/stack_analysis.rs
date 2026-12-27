@@ -275,7 +275,7 @@ fn step(state: &mut Stack, instruction: &Instruction, at: &Location<'_>) -> Resu
             // variable-arity opcodes until explicitly modeled; never assume zero.
             let (pops, pushes) = match op {
                 OpDrop | OpVerify | OpCheckLockTimeVerify | OpCheckSequenceVerify => (1, 0),
-                Op2Drop | OpEqualVerify | OpNumEqualVerify | OpCheckSigVerify => (2, 0),
+                Op2Drop | OpEqualVerify | OpNumEqualVerify | OpCheckSigVerify | OpFieldDefine => (2, 0),
                 OpInvert
                 | Op1Add
                 | Op1Sub
@@ -284,6 +284,8 @@ fn step(state: &mut Stack, instruction: &Instruction, at: &Location<'_>) -> Resu
                 | OpNot
                 | Op0NotEqual
                 | OpSHA256
+                | OpSigHash
+                | OpBlake2s
                 | OpBlake2b
                 | OpBlake3
                 | OpBin2Num
@@ -309,7 +311,7 @@ fn step(state: &mut Stack, instruction: &Instruction, at: &Location<'_>) -> Resu
                 OpEqual | OpCat | OpAnd | OpOr | OpXor | OpAdd | OpSub | OpMul | OpDiv | OpMod | OpBoolAnd | OpBoolOr | OpNumEqual
                 | OpNumNotEqual | OpLessThan | OpGreaterThan | OpLessThanOrEqual | OpGreaterThanOrEqual | OpMin | OpMax
                 | OpBlake2bWithKey | OpBlake3WithKey | OpCheckSig | OpCheckSigECDSA | OpTxPayloadSubstr | OpAuthOutputIdx
-                | OpNum2Bin | OpCovInputIdx | OpCovOutputIdx => (2, 1),
+                | OpNum2Bin | OpCovInputIdx | OpCovOutputIdx | OpFieldAdd | OpFieldSub | OpFieldMul => (2, 1),
                 OpSubstr
                 | OpWithin
                 | OpTxInputScriptSigSubstr
@@ -317,6 +319,8 @@ fn step(state: &mut Stack, instruction: &Instruction, at: &Location<'_>) -> Resu
                 | OpTxOutputSpkSubstr
                 | OpCheckSigFromStack
                 | OpCheckSigFromStackECDSA => (3, 1),
+                OpSphincs | OpWotsC => (4, 1),
+                OpMerkleFold => (6, 1),
                 OpTxVersion | OpTxInputCount | OpTxOutputCount | OpTxLockTime | OpTxSubnetId | OpTxGas | OpTxInputIndex
                 | OpTxPayloadLen => (0, 1),
                 _ => return Err(at.error(format!("unmodeled opcode 0x{op:02x}"))),

@@ -1,4 +1,4 @@
-pragma silverscript ^0.1.0;
+pragma silverscript >=0.1.0, <1.0.0;
 
 contract Num2Bin() {
     int constant SIZE = 2;

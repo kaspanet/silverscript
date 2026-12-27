@@ -35,7 +35,7 @@ fn full_diagnostic_from_missing_semicolon() {
 #[test]
 fn unclassified_diagnostic_preserves_pest_message() {
     let source = r#"
-        pragma silverscript ^0.1.0;
+        pragma silverscript ^0.2.0;
 
         contract Foo() {
             ???

@@ -40,7 +40,7 @@ When the session starts, you'll see your source context and the `(sdb)` prompt:
 
 ```text
 Stepping through 42 bytes of bytecode
-     1 | pragma silverscript ^0.1.0;
+     1 | pragma silverscript ^0.2.0;
      2 | 
      3 | contract Counter(int threshold) {
      4 |     entry check(int value) {

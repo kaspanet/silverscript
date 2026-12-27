@@ -1,4 +1,4 @@
-pragma silverscript ^0.1.0;
+pragma silverscript >=0.1.0, <1.0.0;
 
 contract LastWill(byte[32] inheritor, byte[32] cold, byte[32] hot) {
     entry inherit(pubkey pk, sig s) {
