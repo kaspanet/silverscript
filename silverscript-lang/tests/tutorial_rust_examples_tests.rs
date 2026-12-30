@@ -7,7 +7,7 @@ use common::encode_entry_sig_script;
 #[test]
 fn tutorial_rust_programmatic_compilation_example() {
     let source = r#"
-        pragma silverscript ^0.1.0;
+        pragma silverscript ^0.2.0;
 
         contract MyContract(int x) {
             entry spend(int y) {
@@ -27,7 +27,7 @@ fn tutorial_rust_programmatic_compilation_example() {
 #[test]
 fn tutorial_rust_build_sigscript_multiple_entrypoints_example() {
     let source = r#"
-        pragma silverscript ^0.1.0;
+        pragma silverscript ^0.2.0;
 
         contract TransferWithTimeout(pubkey sender, pubkey recipient, temporal timeout) {
             entry transfer(sig recipientSig) {

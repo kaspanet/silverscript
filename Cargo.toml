@@ -11,7 +11,7 @@ exclude = ["tree-sitter"]
 resolver = "2"
 
 [workspace.package]
-version = "1.0.3"
+version = "1.1.0"
 edition = "2024"
 license = "ISC"
 authors = ["Kaspa developers"]
@@ -19,13 +19,13 @@ repository = "https://github.com/kaspanet/silverscript"
 rust-version = "1.95.0"
 
 [workspace.dependencies]
-kaspa-consensus-core = "2.3.0"
-kaspa-consensus = "2.3.0"
-kaspa-addresses = "2.3.0"
-kaspa-hashes = "2.3.0"
-kaspa-muhash = "2.3.0"
-kaspa-txscript = "2.3.0"
-kaspa-txscript-errors = "2.3.0"
+kaspa-consensus-core = { git = "https://github.com/kaspanet/rusty-kaspa", tag = "v2.3.0-tn14.1" }
+kaspa-consensus = { git = "https://github.com/kaspanet/rusty-kaspa", tag = "v2.3.0-tn14.1" }
+kaspa-addresses = { git = "https://github.com/kaspanet/rusty-kaspa", tag = "v2.3.0-tn14.1" }
+kaspa-hashes = { git = "https://github.com/kaspanet/rusty-kaspa", tag = "v2.3.0-tn14.1" }
+kaspa-muhash = { git = "https://github.com/kaspanet/rusty-kaspa", tag = "v2.3.0-tn14.1" }
+kaspa-txscript = { git = "https://github.com/kaspanet/rusty-kaspa", tag = "v2.3.0-tn14.1" }
+kaspa-txscript-errors = { git = "https://github.com/kaspanet/rusty-kaspa", tag = "v2.3.0-tn14.1" }
 blake2b_simd = "1.0.2"
 blake3 = "1.8.5"
 faster-hex = "0.10"
@@ -39,9 +39,9 @@ secp256k1 = { version = "0.29.0", features = [
 serde = { version = "1.0", features = ["derive"] }
 serde_bytes = "0.11"
 serde_json = "1.0"
-silverscript-core = { version = "1.0.3", path = "silverscript-core" }
-silverscript-lang = { version = "1.0.3", path = "silverscript-lang" }
-silverscript-abi = { version = "1.0.3", path = "silverscript-abi" }
-silverscript-debug-artifact = { version = "1.0.3", path = "silverscript-debug-artifact" }
-silverscript-debugger-session = { version = "1.0.3", path = "debugger/session" }
+silverscript-core = { version = "1.1.0", path = "silverscript-core" }
+silverscript-lang = { version = "1.1.0", path = "silverscript-lang" }
+silverscript-abi = { version = "1.1.0", path = "silverscript-abi" }
+silverscript-debug-artifact = { version = "1.1.0", path = "silverscript-debug-artifact" }
+silverscript-debugger-session = { version = "1.1.0", path = "debugger/session" }
 thiserror = "1.0.61"

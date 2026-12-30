@@ -115,7 +115,7 @@ fn wrap_snippet(snippet: &str) -> String {
         out.push_str(pragma);
         out.push('\n');
     } else {
-        out.push_str("pragma silverscript ^0.1.0;\n");
+        out.push_str("pragma silverscript ^0.2.0;\n");
     }
 
     out.push('\n');

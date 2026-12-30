@@ -29,7 +29,7 @@ fn write_logging_test_fixture() -> (std::path::PathBuf, std::path::PathBuf) {
     write_fixture_files(
         "logging.sil",
         "logging.test.json",
-        r#"pragma silverscript ^0.1.0;
+        r#"pragma silverscript ^0.2.0;
 
 contract Logging(int seed) {
     entry check(int a) {
@@ -62,7 +62,7 @@ fn write_structured_console_fixture() -> std::path::PathBuf {
     let script_path = dir.join("structured_console.sil");
     std::fs::write(
         &script_path,
-        r#"pragma silverscript ^0.1.0;
+        r#"pragma silverscript ^0.2.0;
 
 contract DebugSmallInline() {
     int amount = 1;
@@ -92,7 +92,7 @@ fn write_debug_state_fixture() -> std::path::PathBuf {
     let script_path = dir.join("debug_state.sil");
     std::fs::write(
         &script_path,
-        r#"pragma silverscript ^0.1.0;
+        r#"pragma silverscript ^0.2.0;
 
 contract DebugState(int ctor_x) {
     int constant const_y = 5;
@@ -143,7 +143,7 @@ fn write_named_test_fixture(script_name: &str, test_file_name: &str) -> (std::pa
     write_fixture_files(
         script_name,
         test_file_name,
-        r#"pragma silverscript ^0.1.0;
+        r#"pragma silverscript ^0.2.0;
 
 contract Simple(int x) {
     entry check(int a) {
@@ -177,7 +177,7 @@ fn write_structured_args_fixture() -> (std::path::PathBuf, std::path::PathBuf) {
     write_fixture_files(
         "structured_args.sil",
         "structured_args.test.json",
-        r#"pragma silverscript ^0.1.0;
+        r#"pragma silverscript ^0.2.0;
 
 contract StructuredArgs() {
     int amount = 1;
@@ -233,7 +233,7 @@ fn write_structured_ctor_fixture() -> (std::path::PathBuf, std::path::PathBuf) {
     write_fixture_files(
         "structured_ctor.sil",
         "structured_ctor.test.json",
-        r#"pragma silverscript ^0.1.0;
+        r#"pragma silverscript ^0.2.0;
 
 contract StructuredCtor(Pair seed) {
     struct Pair {
@@ -269,7 +269,7 @@ fn write_covenant_debug_fixture() -> (std::path::PathBuf, std::path::PathBuf) {
     write_fixture_files(
         "cov_debug_demo.sil",
         "cov_debug_demo.test.json",
-        r#"pragma silverscript ^0.1.0;
+        r#"pragma silverscript ^0.2.0;
 
 contract CovDebugDemo(int initial_value) {
     int value = initial_value;
@@ -363,7 +363,7 @@ fn write_covenant_distinct_delegate_args_fixture() -> (std::path::PathBuf, std::
     write_fixture_files(
         "cov_distinct_delegate_args.sil",
         "cov_distinct_delegate_args.test.json",
-        r#"pragma silverscript ^0.1.0;
+        r#"pragma silverscript ^0.2.0;
 
 contract CovDistinctDelegateArgs() {
     byte dummy = 0x00;
@@ -432,7 +432,7 @@ fn write_state_first_auth_transition_fixture() -> (std::path::PathBuf, std::path
     write_fixture_files(
         "state_first_transition.sil",
         "state_first_transition.test.json",
-        r#"pragma silverscript ^0.1.0;
+        r#"pragma silverscript ^0.2.0;
 
 contract CovDebugDemo(int initial_value) {
     int value = initial_value;
@@ -504,7 +504,7 @@ fn cli_debugger_repl_all_commands_smoke() {
     let tmp = std::env::temp_dir().join("cli_test_if_statement.sil");
     std::fs::write(
         &tmp,
-        r#"pragma silverscript ^0.1.0;
+        r#"pragma silverscript ^0.2.0;
 
 contract IfStatement(int x, int y) {
     entry hello(int a, int b) {
@@ -606,7 +606,7 @@ fn cli_debugger_runs_contract_with_temporal_state() {
     let (script_path, _test_file_path) = write_fixture_files(
         "temporal_state.sil",
         "unused.test.json",
-        r#"pragma silverscript ^0.1.0;
+        r#"pragma silverscript ^0.2.0;
 
 contract TemporalState(temporal start) {
     temporal saved = start;
@@ -645,7 +645,7 @@ fn cli_debugger_renders_temporal_local_as_number() {
     let (script_path, _test_file_path) = write_fixture_files(
         "temporal_local.sil",
         "unused.test.json",
-        r#"pragma silverscript ^0.1.0;
+        r#"pragma silverscript ^0.2.0;
 
 contract TemporalLocal() {
     entry check() {
@@ -1121,6 +1121,41 @@ fn cli_debugger_run_test_name_infers_test_file_from_script_path() {
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("PASS"), "expected PASS in stdout, got: {stdout}");
+}
+
+#[test]
+fn cli_debugger_runs_tn14_opcodes_in_contract_and_console() {
+    let (_, test_file) = write_fixture_files(
+        "tn14.sil",
+        "tn14.test.json",
+        r#"contract Hash() {
+    entry check(byte[] data, byte[32] digest) {
+        OpFieldDefine(byte[]{0x11}, byte[]{});
+        if (data.length == 0) {
+            OpFieldDefine(byte[]{0x13}, byte[]{});
+        }
+        console.log("valid", blake2s(data) == digest);
+        console.log("field", OpFieldAdd(byte[]{0x10}, byte[]{0x02}) == byte[]{0x01});
+        require(blake2s(data) == digest);
+    }
+}"#,
+        r#"{"tests": [{
+            "name": "blake2s",
+            "function": "check",
+            "args": ["0x616263", "0x508c5e8c327c14e2e1a72ba34eeb452f37458b209ed63a294d999b4c86675982"],
+            "expect": "pass"
+        }]}"#,
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_silverscript-cli-debugger"))
+        .args(["--run", "--test-file"])
+        .arg(test_file)
+        .args(["--test-name", "blake2s"])
+        .output()
+        .expect("run TN14 contract");
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("valid true"), "missing TN14 console result: {stdout}");
+    assert!(stdout.contains("field true"), "wrong field in console: {stdout}");
 }
 
 #[test]

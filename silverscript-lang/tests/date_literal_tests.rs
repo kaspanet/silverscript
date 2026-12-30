@@ -15,7 +15,7 @@ fn extract_first_expr<'i>(source: &'i str) -> Expr<'i> {
 #[test]
 fn parses_date_literal_basic_iso() {
     let source = r#"
-        pragma silverscript ^0.1.0;
+        pragma silverscript ^0.2.0;
         contract Test() {
             function test() {
                 temporal d = date("2021-02-17T01:30:00");
@@ -33,7 +33,7 @@ fn parses_date_literal_basic_iso() {
 #[test]
 fn rejects_non_existent_date() {
     let source = r#"
-        pragma silverscript ^0.1.0;
+        pragma silverscript ^0.2.0;
         contract Test() {
             function test() {
                 require(tx.time >= date("2021-50-03T05:30:00"));
@@ -47,7 +47,7 @@ fn rejects_non_existent_date() {
 #[test]
 fn rejects_invalid_iso_date_format() {
     let source = r#"
-        pragma silverscript ^0.1.0;
+        pragma silverscript ^0.2.0;
         contract Test() {
             function test() {
                 temporal d = date("02-16-2021 05:30:00 PM");
@@ -61,7 +61,7 @@ fn rejects_invalid_iso_date_format() {
 #[test]
 fn rejects_full_iso_date_with_timezone() {
     let source = r#"
-        pragma silverscript ^0.1.0;
+        pragma silverscript ^0.2.0;
         contract Test() {
             function test() {
                 require(tx.time >= date("2021-03-03T05:30:00.000Z"));

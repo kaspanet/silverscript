@@ -434,7 +434,7 @@ fn formats_long_params_calls_struct_literals_and_expressions_multiline() {
 
 #[test]
 fn formats_contract_ast_with_out_of_band_line_comments() {
-    let source = r#"pragma silverscript ^0.1.0;
+    let source = r#"pragma silverscript ^0.2.0;
 
 contract Commented(int init_a, int init_b) {
     struct Meta {
@@ -488,7 +488,7 @@ contract Commented(int init_a, int init_b) {
     ];
 
     let formatted = format_contract_ast_with_comments(&ast, &comments);
-    let expected = r#"pragma silverscript ^0.1.0;
+    let expected = r#"pragma silverscript ^0.2.0;
 
 // Generated header.
 // Do not edit by hand.

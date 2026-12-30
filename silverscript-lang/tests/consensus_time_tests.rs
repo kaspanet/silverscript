@@ -9,12 +9,12 @@ use kaspa_consensus_core::blockstatus::BlockStatus;
 use kaspa_consensus_core::coinbase::MinerData;
 use kaspa_consensus_core::header::Header;
 use kaspa_consensus_core::merkle::calc_hash_merkle_root;
-use kaspa_consensus_core::muhash::MuHashExtensions;
 use kaspa_consensus_core::subnets::SUBNETWORK_ID_NATIVE;
 use kaspa_consensus_core::tx::{
     MutableTransaction, ScriptPublicKey, Transaction, TransactionId, TransactionInput, TransactionOutpoint, TransactionOutput,
     UtxoEntry,
 };
+use kaspa_consensus_core::utxo::UtxoAccumulator;
 use kaspa_muhash::MuHash;
 use silverscript_abi::ArtifactValue;
 use silverscript_lang::compiler::{CompileOptions, compile_to_sil_abi_artifact_with_options};

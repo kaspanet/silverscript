@@ -37,6 +37,7 @@
 8. [Type Casting](#type-casting)
 9. [Built-in Functions](#built-in-functions)
    - [Cryptographic Functions](#cryptographic-functions)
+   - [Testnet 14 opcodes](#testnet-14-opcodes)
    - [Type Conversions](#type-conversions)
 10. [Transaction Introspection](#transaction-introspection)
     - [Transaction Fields](#transaction-fields)
@@ -115,7 +116,7 @@ use silverscript_lang::compiler::sil_abi_artifact;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let source = r#"
-        pragma silverscript ^0.1.0;
+        pragma silverscript ^0.2.0;
         
         contract MyContract(int x) {
             entry spend(int y) {
@@ -145,7 +146,7 @@ use silverscript_abi::encode_contract_entry_sig_script;
 use silverscript_lang::compiler::sil_abi_artifact;
 
 let source = r#"
-    pragma silverscript ^0.1.0;
+    pragma silverscript ^0.2.0;
     
     contract TransferWithTimeout(pubkey sender, pubkey recipient, temporal timeout) {
         entry transfer(sig recipientSig) {
@@ -203,7 +204,7 @@ let reclaim_sigscript = encode_contract_entry_sig_script(
 Every SilverScript program defines a single contract. A contract has a name, optional constructor parameters, and one or more functions:
 
 ```javascript
-pragma silverscript ^0.1.0;
+pragma silverscript ^0.2.0;
 
 contract MyContract(int param1, byte[32] param2) {
     // Contract constants (optional)
@@ -221,7 +222,7 @@ contract MyContract(int param1, byte[32] param2) {
 Every contract should start with a pragma directive specifying the SilverScript version requirement:
 
 ```javascript
-pragma silverscript ^0.1.0;
+pragma silverscript ^0.2.0;
 ```
 
 Pragma values use standard semver requirements. See [semver.org](https://semver.org/) for more details.
@@ -1010,6 +1011,55 @@ entry verify(datasig oracleSig, byte[] oracleMessage, byte[33] oraclePk) {
 }
 ```
 
+### Testnet 14 opcodes
+
+These calls emit the corresponding Testnet 14 opcode directly. Arguments are
+pushed from left to right. The debugger enables these opcodes. When running
+the Kaspa VM yourself, enable them with `.with_pq_opcodes(true)` on the
+engine context.
+
+| Call | Result |
+| --- | --- |
+| `OpSigHash(byte flag)` | `byte[32]` |
+| `OpSphincs(byte[] signature, byte[32] digest, byte[] publicKey, int tag)` | `bool` |
+| `OpWotsC(byte[] signature, byte[32] digest, byte[] publicKey, int tag)` | `bool` |
+| `blake2s(byte[] data)` | `byte[32]` |
+| `OpMerkleFold(byte[] prefix, byte[] x, byte[] data, int index, int steps, int tag)` | `byte[]` |
+| `OpFieldDefine(byte[] p, byte[] levels)` | No value |
+| `OpFieldAdd(byte[] a, byte[] b)` | `byte[]` |
+| `OpFieldSub(byte[] a, byte[] b)` | `byte[]` |
+| `OpFieldMul(byte[] a, byte[] b)` | `byte[]` |
+
+`OpSigHash` takes a single raw flag byte and returns the current input's
+signature digest. Pass the digest directly to either signature check. The VM
+checks the signature and key sizes for the selected parameter set.
+`OpSphincs` supports tags 0 through 11. `OpWotsC` supports tag 0 with a
+1,728-byte signature and a 32-byte public key.
+
+```javascript
+contract WotsLock(byte[32] key) {
+    entry spend(byte[] signature) {
+        require(OpWotsC(signature, OpSigHash(0x01), byte[](key), 0));
+    }
+}
+```
+
+`OpMerkleFold` starts with a 1–32 byte value `x` and returns the same number
+of bytes. Supply concatenated siblings in `data` for a Merkle path, or an
+empty array for a hash chain. Tags 0 through 3 select BLAKE2b, BLAKE2s,
+BLAKE3 and SHA-256, respectively.
+
+Call `OpFieldDefine` as a statement before using field arithmetic. For
+example, an empty `levels` array selects arithmetic modulo `p` with no
+extension levels.
+
+```javascript
+entry checkProduct(byte[] a, byte[] b, byte[] product) {
+    OpFieldDefine(byte[]{0x11}, byte[]{});
+    require(OpFieldMul(a, b) == product);
+}
+```
+
 ### Type Conversions
 
 Use `temporal(...)` and `int(...)` for no-op conversions between the two numeric
@@ -1256,7 +1306,7 @@ OtherState other = readInputStateWithTemplate(inputIndex, templatePrefixLen, tem
 Same-template example:
 
 ```js
-pragma silverscript ^0.1.0;
+pragma silverscript ^0.2.0;
 
 contract Counter(int initCount, byte[2] initTag) {
     int count = initCount;
@@ -1280,7 +1330,7 @@ Input-side note:
 **Simple Covenant (Send to Specific Address):**
 
 ```javascript
-pragma silverscript ^0.1.0;
+pragma silverscript ^0.2.0;
 
 contract SimpleCovenant(pubkey recipient) {
     entry spend() {
@@ -1294,7 +1344,7 @@ contract SimpleCovenant(pubkey recipient) {
 **Recurring Payment Covenant:**
 
 ```javascript
-pragma silverscript ^0.1.0;
+pragma silverscript ^0.2.0;
 
 contract RecurringPayment(pubkey recipient, int paymentAmount, int period) {
     entry withdraw() {
@@ -1427,7 +1477,7 @@ byte[] extracted = data.slice(start, end);
 ### Pay-to-Public-Key (P2PK)
 
 ```javascript
-pragma silverscript ^0.1.0;
+pragma silverscript ^0.2.0;
 
 contract P2PK(pubkey pk) {
     entry spend(sig s) {
@@ -1446,7 +1496,7 @@ contract P2PK(pubkey pk) {
 ### Transfer with Timeout
 
 ```javascript
-pragma silverscript ^0.1.0;
+pragma silverscript ^0.2.0;
 
 contract TransferWithTimeout(
     pubkey sender,
@@ -1480,7 +1530,7 @@ contract TransferWithTimeout(
 A contract that releases periodic payments to a beneficiary:
 
 ```javascript
-pragma silverscript ^0.1.0;
+pragma silverscript ^0.2.0;
 
 contract Mecenas(pubkey recipient, byte[32] funder, int pledge, int period) {
     // Periodic payment to recipient

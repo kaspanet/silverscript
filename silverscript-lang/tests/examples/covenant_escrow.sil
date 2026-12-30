@@ -1,4 +1,4 @@
-pragma silverscript ^0.1.0;
+pragma silverscript >=0.1.0, <1.0.0;
 
 contract Escrow(byte[32] arbiter, pubkey buyer, pubkey seller) {
     entry spend(pubkey pk, sig s) {

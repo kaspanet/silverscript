@@ -1,4 +1,4 @@
-pragma silverscript ^0.1.0;
+pragma silverscript >=0.1.0, <1.0.0;
 
 contract CovenantId(int max_ins, int max_outs, int init_amount) {
     int amount = init_amount;

@@ -1,5 +1,5 @@
 use super::*;
-use crate::compiler::builtin_types::builtin_parameters;
+use crate::compiler::builtin_types::{builtin_parameters, builtin_return_type};
 
 pub(super) fn compile_call_expr<'i>(
     ctx: &mut CompileExprContext<'_, '_, 'i>,
@@ -68,6 +68,15 @@ fn opcode_builtin(name: &str) -> Option<u8> {
         "OpNum2Bin" => OpNum2Bin,
         "OpBin2Num" => OpBin2Num,
         "OpChainblockSeqCommit" => OpChainblockSeqCommit,
+        "OpSphincs" => OpSphincs,
+        "OpSigHash" => OpSigHash,
+        "OpWotsC" => OpWotsC,
+        "blake2s" => OpBlake2s,
+        "OpFieldDefine" => OpFieldDefine,
+        "OpFieldAdd" => OpFieldAdd,
+        "OpFieldSub" => OpFieldSub,
+        "OpFieldMul" => OpFieldMul,
+        "OpMerkleFold" => OpMerkleFold,
         _ => return None,
     })
 }
@@ -285,6 +294,7 @@ fn compile_opcode_call<'i>(
     opcode: u8,
 ) -> Result<(), CompilerError> {
     compile_typed_builtin_args(ctx, name, args)?;
-    ctx.emit_op(opcode, 1 - args.len() as i64)?;
+    let pushes = i64::from(builtin_return_type(name).is_some());
+    ctx.emit_op(opcode, checked_sub(pushes, args.len() as i64)?)?;
     Ok(())
 }

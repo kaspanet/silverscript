@@ -13,7 +13,6 @@ fn byte_array(dimension: ArrayDim) -> TypeRef {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum BuiltinReturn {
     Value(TypeRef),
-    #[allow(dead_code, reason = "The removed ZK builtins were the only builtins that returned no value")]
     Void,
 }
 
@@ -67,19 +66,25 @@ pub(super) fn builtin_return(name: &str) -> Option<BuiltinReturn> {
         | "OpCovOutputCount"
         | "OpCovOutputIdx" => scalar(TypeBase::Int),
         "length" => scalar(TypeBase::Int),
-        "OpTxInputIsCoinbase" | "checkSig" | "checkSigEcdsa" | "checkMsgSig" | "checkMsgSigEcdsa" => scalar(TypeBase::Bool),
+        "OpFieldDefine" => return Some(BuiltinReturn::Void),
+        "OpSphincs" | "OpWotsC" | "OpTxInputIsCoinbase" | "checkSig" | "checkSigEcdsa" | "checkMsgSig" | "checkMsgSigEcdsa" => {
+            scalar(TypeBase::Bool)
+        }
         "blake2b"
         | "blake2bWithKey"
+        | "blake2s"
         | "blake3"
         | "blake3WithKey"
         | "templateHash"
         | "sha256"
+        | "OpSigHash"
         | "OpOutpointTxId"
         | "OpChainblockSeqCommit"
         | "OpInputCovenantId"
         | "OpOutputCovenantId" => byte_array(ArrayDim::Fixed(32)),
         "OpTxSubnetId" => byte_array(ArrayDim::Fixed(20)),
         "OpTxInputSeq" => byte_array(ArrayDim::Fixed(8)),
+        "OpFieldAdd" | "OpFieldSub" | "OpFieldMul" | "OpMerkleFold" => byte_array(ArrayDim::Dynamic),
         "OpTxPayloadSubstr" | "OpTxInputScriptSigSubstr" | "OpTxInputSpkSubstr" | "OpTxOutputSpkSubstr" | "OpNum2Bin" => {
             byte_array(ArrayDim::Dynamic)
         }
@@ -119,7 +124,7 @@ pub(super) fn is_builtin_name(name: &str) -> bool {
 pub(super) fn builtin_parameters(name: &str) -> Option<Vec<(&'static str, TypeRef)>> {
     Some(match name {
         "signed" | "unsigned" => vec![("value", scalar(TypeBase::Byte))],
-        "length" | "sha256" | "blake2b" | "blake3" => vec![("data", byte_array(ArrayDim::Dynamic))],
+        "length" | "sha256" | "blake2b" | "blake2s" | "blake3" => vec![("data", byte_array(ArrayDim::Dynamic))],
         "blake2bWithKey" => vec![("data", byte_array(ArrayDim::Dynamic)), ("key", byte_array(ArrayDim::Dynamic))],
         "blake3WithKey" => vec![("data", byte_array(ArrayDim::Dynamic)), ("key", byte_array(ArrayDim::Fixed(32)))],
         "templateHash" => vec![("templatePrefix", byte_array(ArrayDim::Dynamic)), ("templateSuffix", byte_array(ArrayDim::Dynamic))],
@@ -134,6 +139,23 @@ pub(super) fn builtin_parameters(name: &str) -> Option<Vec<(&'static str, TypeRe
             ("signature", scalar(TypeBase::Datasig)),
             ("digest", byte_array(ArrayDim::Fixed(32))),
             ("publicKey", byte_array(ArrayDim::Fixed(33))),
+        ],
+        "OpSigHash" => vec![("flag", scalar(TypeBase::Byte))],
+        "OpSphincs" | "OpWotsC" => vec![
+            ("signature", byte_array(ArrayDim::Dynamic)),
+            ("digest", byte_array(ArrayDim::Fixed(32))),
+            ("publicKey", byte_array(ArrayDim::Dynamic)),
+            ("tag", scalar(TypeBase::Int)),
+        ],
+        "OpFieldDefine" => vec![("p", byte_array(ArrayDim::Dynamic)), ("levels", byte_array(ArrayDim::Dynamic))],
+        "OpFieldAdd" | "OpFieldSub" | "OpFieldMul" => vec![("a", byte_array(ArrayDim::Dynamic)), ("b", byte_array(ArrayDim::Dynamic))],
+        "OpMerkleFold" => vec![
+            ("prefix", byte_array(ArrayDim::Dynamic)),
+            ("x", byte_array(ArrayDim::Dynamic)),
+            ("data", byte_array(ArrayDim::Dynamic)),
+            ("index", scalar(TypeBase::Int)),
+            ("steps", scalar(TypeBase::Int)),
+            ("tag", scalar(TypeBase::Int)),
         ],
         "OpTxSubnetId" | "OpTxGas" | "OpTxPayloadLen" | "OpTxLockTime" | "OpTxInputIndex" => vec![],
         "OpOutpointTxId"

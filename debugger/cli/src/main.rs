@@ -944,7 +944,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .collect::<Vec<_>>();
     let populated_tx = PopulatedTransaction::new(&kas_tx, utxos);
     let cov_ctx = CovenantsContext::from_tx(&populated_tx)?;
-    let ctx = EngineCtx::new(&sig_cache).with_reused(&reused_values).with_covenants_ctx(&cov_ctx);
+    let ctx = EngineCtx::new(&sig_cache).with_reused(&reused_values).with_covenants_ctx(&cov_ctx).with_pq_opcodes(true);
     let active_input =
         kas_tx.inputs.get(tx.active_input_index).ok_or_else(|| format!("missing tx input at index {}", tx.active_input_index))?;
     let active_utxo =
