@@ -133,7 +133,7 @@ pub fn execute_input_with_covenants(tx: Transaction, entries: Vec<UtxoEntry>, in
         &input,
         input_idx,
         utxo,
-        EngineCtx::new(&sig_cache).with_reused(&reused_values).with_covenants_ctx(&cov_ctx),
+        EngineCtx::new(&sig_cache).with_reused(&reused_values).with_covenants_ctx(&cov_ctx).with_pq_opcodes(true),
         EngineFlags { sigop_script_units: 0.into() },
     );
     vm.execute()

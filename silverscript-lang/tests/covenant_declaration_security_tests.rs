@@ -203,6 +203,60 @@ fn redeem_only_sigscript(compiled: &silverscript_abi::SilAbiArtifact) -> Vec<u8>
 }
 
 #[test]
+fn tn14_transition_policy_can_define_a_field_for_its_return_value() {
+    let source = r#"
+        contract Counter(int initial) {
+            int value = initial;
+
+            #[covenant.singleton(mode = transition)]
+            function step(State prev): State {
+                OpFieldDefine(byte[]{0x11}, byte[]{});
+                byte[] sum = OpFieldAdd(byte[](prev.value as byte[1]), byte[]{0x07});
+                return State { value: OpBin2Num(sum) };
+            }
+        }
+    "#;
+    let active = compile_state(source, 12);
+    let next = compile_state(source, 2);
+    let input = tx_input(0, covenant_decl_sigscript(&active, "step", vec![], false));
+    let tx = Transaction::new(1, vec![input], vec![covenant_output(&next, 0, COV_A)], 0, Default::default(), 0, vec![]);
+    execute_input_with_covenants(tx, vec![covenant_utxo(&active, COV_A)], 0).expect("12 + 7 modulo 17 should produce state 2");
+}
+
+#[test]
+fn tn14_verification_policy_and_delegate_define_independent_fields() {
+    let source = r#"
+        contract Pair(int initial) {
+            int value = initial;
+
+            function sum(): byte[] {
+                return OpFieldAdd(byte[]{0x0c}, byte[]{0x07});
+            }
+
+            #[covenant(from = 2, to = 2)]
+            function rebalance(State[] prev, State[] next) {
+                OpFieldDefine(byte[]{0x11}, byte[]{});
+                require(sum() == byte[]{0x02});
+            }
+
+            #[covenant.delegate]
+            function authorize() {
+                OpFieldDefine(byte[]{0x13}, byte[]{});
+                require(sum() == byte[]{0x00});
+            }
+        }
+    "#;
+    let active = compile_state(source, 10);
+    let leader = tx_input(0, cov_decl_nm_leader_sigscript(&active, vec![10, 10]));
+    let delegate = tx_input(1, covenant_decl_sigscript(&active, "rebalance", vec![], false));
+    let outputs = vec![covenant_output(&active, 0, COV_A), covenant_output(&active, 1, COV_A)];
+    let tx = Transaction::new(1, vec![leader, delegate], outputs, 0, Default::default(), 0, vec![]);
+    let entries = vec![covenant_utxo(&active, COV_A); 2];
+    execute_input_with_covenants(tx.clone(), entries.clone(), 0).expect("leader uses modulus 17");
+    execute_input_with_covenants(tx, entries, 1).expect("delegate uses modulus 19");
+}
+
+#[test]
 fn singleton_allows_exactly_one_authorized_output() {
     let active = compile_state(AUTH_SINGLETON_SOURCE, 10);
     let out = compile_state(AUTH_SINGLETON_SOURCE, 10);
