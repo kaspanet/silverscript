@@ -1049,9 +1049,9 @@ of bytes. Supply concatenated siblings in `data` for a Merkle path, or an
 empty array for a hash chain. Tags 0 through 3 select BLAKE2b, BLAKE2s,
 BLAKE3 and SHA-256, respectively.
 
-Call `OpFieldDefine` as a statement before using field arithmetic. For
-example, an empty `levels` array selects arithmetic modulo `p` with no
-extension levels.
+You can call `OpFieldDefine` only at the top level of entries and covenant policies.
+
+An empty `levels` array selects arithmetic modulo `p` with no extension levels.
 
 ```javascript
 entry checkProduct(byte[] a, byte[] b, byte[] product) {

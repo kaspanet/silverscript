@@ -156,6 +156,10 @@ pub struct FunctionAst<'i> {
 }
 
 impl FunctionAst<'_> {
+    pub(crate) fn has_covenant_attribute(&self) -> bool {
+        self.attributes.iter().any(|attribute| attribute.path.first().is_some_and(|head| head == "covenant"))
+    }
+
     pub fn return_type(&self) -> Option<TypeRef> {
         match self.return_types.as_slice() {
             [] => None,

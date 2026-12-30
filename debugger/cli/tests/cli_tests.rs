@@ -1130,10 +1130,9 @@ fn cli_debugger_runs_tn14_opcodes_in_contract_and_console() {
         "tn14.test.json",
         r#"contract Hash() {
     entry check(byte[] data, byte[32] digest) {
+        OpFieldDefine(byte[]{0x13}, byte[]{});
+        console.log("first", OpFieldAdd(byte[]{0x10}, byte[]{0x02}) == byte[]{0x12});
         OpFieldDefine(byte[]{0x11}, byte[]{});
-        if (data.length == 0) {
-            OpFieldDefine(byte[]{0x13}, byte[]{});
-        }
         console.log("valid", blake2s(data) == digest);
         console.log("field", OpFieldAdd(byte[]{0x10}, byte[]{0x02}) == byte[]{0x01});
         require(blake2s(data) == digest);
@@ -1155,7 +1154,8 @@ fn cli_debugger_runs_tn14_opcodes_in_contract_and_console() {
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("valid true"), "missing TN14 console result: {stdout}");
-    assert!(stdout.contains("field true"), "wrong field in console: {stdout}");
+    assert!(stdout.contains("first true"), "wrong initial field in console: {stdout}");
+    assert!(stdout.contains("field true"), "wrong redefined field in console: {stdout}");
 }
 
 #[test]

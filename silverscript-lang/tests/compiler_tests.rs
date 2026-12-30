@@ -11778,6 +11778,70 @@ fn tn14_field_and_hash_calls_emit_and_execute() {
 }
 
 #[test]
+fn tn14_field_define_rejects_hidden_field_changes_before_inlining() {
+    let source = r#"
+        contract Test() {
+            function change(): byte[] {
+                OpFieldDefine(byte[]{0x13}, byte[]{});
+                return byte[]{0x01};
+            }
+
+            entry main(byte[] a, byte[] b) {
+                OpFieldDefine(byte[]{0x11}, byte[]{});
+                byte[] r = OpFieldAdd(OpFieldAdd(a, b), change());
+                require(r == byte[]{0x03});
+            }
+        }
+    "#;
+    let err = compile_contract(source, &[], CompileOptions::default()).expect_err("a helper must not change the active field");
+    assert!(err.to_string().contains("OpFieldDefine() must be a top-level statement"), "{err}");
+    let span = err.span().expect("identify the definition inside change()");
+    assert_eq!(span.start, source.find("OpFieldDefine").unwrap());
+    assert_eq!(&source[span.start..span.end], "OpFieldDefine");
+}
+
+#[test]
+fn tn14_field_define_rejects_helpers_and_nested_statements() {
+    for body in [
+        "function setup() { OpFieldDefine(byte[]{0x11}, byte[]{}); } entry main() { setup(); }",
+        "entry main() { if (true) { OpFieldDefine(byte[]{0x11}, byte[]{}); } }",
+        "entry main() { if (true) {} else { OpFieldDefine(byte[]{0x11}, byte[]{}); } }",
+        "entry main() { for (i, 0, 1, 1) { OpFieldDefine(byte[]{0x11}, byte[]{}); } }",
+        "entry main() { { OpFieldDefine(byte[]{0x11}, byte[]{}); } }",
+        "int x = 0; #[covenant.singleton] function step(State prev, State next) { if (true) { OpFieldDefine(byte[]{0x11}, byte[]{}); } }",
+        "#[covenant.delegate] function authorize() { { OpFieldDefine(byte[]{0x11}, byte[]{}); } }",
+    ] {
+        let source = format!("contract Test() {{ {body} }}");
+        let err = compile_contract(&source, &[], CompileOptions::default()).expect_err(body);
+        assert!(err.to_string().contains("OpFieldDefine() must be a top-level statement"), "{body}: {err}");
+    }
+}
+
+#[test]
+fn tn14_helpers_use_the_field_active_at_each_call() {
+    let source = r#"
+        contract Test() {
+            function add(byte[] a, byte[] b): byte[] {
+                return OpFieldAdd(a, b);
+            }
+
+            entry main() {
+                byte[] a = byte[]{0x0c};
+                byte[] b = byte[]{0x07};
+                OpFieldDefine(byte[]{0x11}, byte[]{});
+                byte[] first = add(a, b);
+                OpFieldDefine(byte[]{0x13}, byte[]{});
+                require(add(first, byte[]{0x01}) == byte[]{0x03});
+                require(add(a, b) == byte[]{0x00});
+            }
+        }
+    "#;
+    let compiled = compile_contract(source, &[], CompileOptions::default()).unwrap();
+    let (tx, entries) = build_basic_opcode_tx(encode_single_entry_sig_script(&compiled, &[]).unwrap());
+    run_bytecode_with_tx_and_covenants(bytecode(&compiled), tx, entries, None).unwrap();
+}
+
+#[test]
 fn tn14_signature_calls_use_the_raw_flag_and_return_booleans() {
     use kaspa_consensus_core::hashing::{sighash::calc_schnorr_signature_hash, sighash_type::SIG_HASH_ANY_ONE_CAN_PAY};
 
@@ -11818,6 +11882,7 @@ fn tn14_calls_reject_bad_arguments_and_void_expressions() {
     for (statement, error) in [
         ("OpFieldDefine(data);", "OpFieldDefine() expects 2 arguments"),
         ("bool ok = OpFieldDefine(data, data);", "does not return a value"),
+        ("OpFieldAdd(data, OpFieldDefine(data, data));", "argument 'b' expects byte[]"),
         ("OpFieldMul(1, data);", "argument 'a' expects byte[]"),
         ("OpSigHash(256);", "argument 'flag' expects byte"),
         ("blake2s(true);", "argument 'data' expects byte[]"),

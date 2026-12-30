@@ -539,6 +539,7 @@ fn validate_function_signatures<'i>(
         let mut types = initial_function_types(contract, function)?;
         validate_statement_shapes(
             &function.body,
+            function.entrypoint || function.has_covenant_attribute(),
             &mut types,
             &function.return_types,
             structs,
@@ -589,6 +590,7 @@ fn validate_contract_field_initializers<'i>(
 #[allow(clippy::too_many_arguments)]
 fn validate_statement_shapes<'i>(
     statements: &[Statement<'i>],
+    allow_field_define: bool,
     types: &mut TypeMap,
     return_types: &[TypeRef],
     structs: &StructRegistry,
@@ -613,6 +615,14 @@ fn validate_statement_shapes<'i>(
             }
             Statement::StructDestructure { struct_name, bindings, expr, .. } => {
                 validate_struct_destructure_statement_shape(&mut ctx, struct_name, bindings, expr)?
+            }
+            // Inlining can hoist a helper call ahead of earlier arguments. Only entries
+            // and covenant bodies are protected from direct calls in expressions.
+            Statement::FunctionCall { name, name_span, .. } if name == "OpFieldDefine" && !allow_field_define => {
+                return Err(CompilerError::Unsupported(
+                    "OpFieldDefine() must be a top-level statement in an entrypoint, covenant policy, or delegate".to_string(),
+                )
+                .with_span(name_span));
             }
             Statement::FunctionCall { name, args, .. } => validate_function_call_statement_shape(&mut ctx, name, args)?,
             Statement::FunctionCallAssign { bindings, name, args, .. } => {
@@ -976,29 +986,9 @@ fn validate_if_statement_shape<'i>(
     else_branch: Option<&[Statement<'i>]>,
 ) -> Result<(), CompilerError> {
     ctx.check_expr(condition, Some(&TypeRef { base: TypeBase::Bool, array_dims: Vec::new() }))?;
-    let mut then_types = ctx.types.clone();
-    validate_statement_shapes(
-        then_branch,
-        &mut then_types,
-        ctx.return_types,
-        ctx.structs,
-        ctx.constants,
-        ctx.functions,
-        ctx.contract_fields,
-        ctx.constant_names,
-    )?;
+    validate_block_statement_shape(ctx, then_branch)?;
     if let Some(else_branch) = else_branch {
-        let mut else_types = ctx.types.clone();
-        validate_statement_shapes(
-            else_branch,
-            &mut else_types,
-            ctx.return_types,
-            ctx.structs,
-            ctx.constants,
-            ctx.functions,
-            ctx.contract_fields,
-            ctx.constant_names,
-        )?;
+        validate_block_statement_shape(ctx, else_branch)?;
     }
     Ok(())
 }
@@ -1010,6 +1000,7 @@ fn validate_block_statement_shape<'i>(
     let mut block_types = ctx.types.clone();
     validate_statement_shapes(
         body,
+        false,
         &mut block_types,
         ctx.return_types,
         ctx.structs,
@@ -1036,6 +1027,7 @@ fn validate_for_statement_shape<'i>(
     body_types.insert(ident.to_string(), int_type);
     validate_statement_shapes(
         body,
+        false,
         &mut body_types,
         ctx.return_types,
         ctx.structs,
